@@ -203,7 +203,7 @@ The query discovers the agent role from rows carrying `gen_ai.agent.name`; the r
 If your environment does not have every table shown here, `union isfuzzy=true` can let the query return rows from the tables that do exist.
 That also means a missing table can be skipped, so confirm the linked workspace contains the gateway OTLP tables before treating a partial result as complete.
 
-## Where the telemetry lands
+## 🗺️ Where the telemetry lands
 
 > AI Gateway does not support diagnostic settings; telemetry goes through the gateway's **observability destination**. Mine points to the same Application Insights resource the function app uses, so gateway and function records land side by side. The gateway's role name is `[api-management]/apim-gateway`.
 {: .prompt-info}
@@ -247,7 +247,7 @@ The gateway's `tools/call` is represented twice: a server span for the inbound r
 
 The practical wrinkle is getting those tables into Sentinel. An Application Insights diagnostic setting forwards many `App*` tables, but there are no categories for `OTelSpans`, `OTelLogs`, `OTelEvents` or `AppGenAIContent`. A Sentinel workspace fed only by that setting can therefore show the agent and function records while missing both the gateway and the dedicated content table. Use the linked workspace directly, make Sentinel the linked workspace, or query it cross-workspace. Forwarding data and retaining the original can also duplicate ingestion costs.
 
-## What the gateway tells you
+## 📡 What the gateway tells you
 
 For MCP calls, the gateway emits a dependency span named for the tool, with attributes such as `mcp.method.name`, `gen_ai.operation.name`, `gen_ai.tool.name` and the backend ID. Gateway log records add request status, caller identity claims and estimated model cost. Model spans include routing backend and attempt, but no token usage. Foundry's agent dependencies carry agent name, version and token counts when available. Joining on the trace ID connects per-call gateway cost to an agent run; a run with agent tokens but no gateway model calls can reveal that the agent still called a model deployment directly.
 
@@ -281,7 +281,8 @@ One run in the data had tokens on the Foundry side but zero gateway model calls.
 
 The gateway's **Payload logging** option adds tool arguments and results to its OTLP spans and logs. In my test, none of roughly 290 tool-call records had payload attributes before I enabled it; after enabling, the `tools/call` span and log gained `gen_ai.tool.call.arguments` and `gen_ai.tool.call.result`. It did not add client IP. Foundry tracing also records tool arguments and results independently.
 
-In this phishing workflow those records can contain email headers and bodies, URLs and investigation results. Foundry's `AppGenAIContent` table can hold prompts, model responses and full tool results, but by default those values may also be copied into `AppDependencies`. Registering `protectGenAISensitiveData` moves content out of dependency properties for newly ingested data, so `AppGenAIContent` can be protected separately; it does not change existing records. See [Microsoft's sensitive content guidance](https://learn.microsoft.com/azure/azure-monitor/app/protect-sensitive-content).
+> In this phishing workflow those records can contain email headers and bodies, URLs and investigation results. Foundry's `AppGenAIContent` table can hold prompts, model responses and full tool results, but by default those values may also be copied into `AppDependencies`. Registering `protectGenAISensitiveData` moves content out of dependency properties for newly ingested data, so `AppGenAIContent` can be protected separately; it does not change existing records. See [Microsoft's sensitive content guidance](https://learn.microsoft.com/azure/azure-monitor/app/protect-sensitive-content).
+{: .prompt-tip}
 
 In my sample, `AppGenAIContent` had 45 tool-result records, 15 `invoke_agent` records with prompts and responses, and 14 `chat` records with prompts and responses. Three invoke-agent records hit the configured size limit. These counts give an inventory without reading the data itself, but they do not prove that the content is stored only once or protected. In my workspace, some prompts, arguments and results were also present in `AppDependencies` properties.
 
@@ -293,7 +294,7 @@ az feature register --namespace Microsoft.Insights --name protectGenAISensitiveD
 
 That extra content table also has an ingestion path of its own: a diagnostic setting on Application Insights does not forward `AppGenAIContent`. Keep that in mind when planning both access protection and the workspace where your responders will query it.
 
-## What the supporting hunts show
+## 🔎 What the supporting hunts show
 
 The query set in [ai-gateway-agent-hunting.md](https://github.com/pisinger/scripts-lib/blob/main/agentic/ai-gateway-agent-hunting.md) includes the KQL for these views. They help put the full trace in context without repeating every query in the post.
 
@@ -322,7 +323,7 @@ The tool-server failures came from Entra-token tests; the model-route failure wa
 
 Model spans add the selected backend and routing attempt. Gateway logs add estimated cost and caller identity; Foundry agent spans add token counts when available. A representative per-run join showed 9,352 input tokens, 9,197 cached tokens, 175 output tokens and $0.0004 estimated gateway cost for version 10. Version 7 had tokens but zero gateway model calls, exposing the direct deployment path.
 
-## The missing client IP
+## 🕳️ The missing client IP
 
 > Every gateway `ClientIP` value in my data was `0.0.0.0`, even after I disabled Application Insights IP masking. 
 {: .prompt-info}
@@ -348,7 +349,8 @@ The other possible network locations each answer a different question:
 | Front Door or Application Gateway WAF | Client address and WAF verdict for traffic reaching that public edge | Useful only if callers cannot reach the gateway around the WAF |
 | API Management v2 | `CallerIpAddress` and policy access to `context.Request.IpAddress` | This is APIM gateway capability, not a feature of the dedicated AI Gateway tier |
 
-The address is also personal data. Disabling IP masking is resource-wide for Application Insights, and it did not improve the gateway records in my test. I kept it enabled for the separate bypass signal in Function requests, but that signal is only a clue: a direct request whose `ClientIP` differs from the gateway's internal address may have bypassed the gateway, while a caller can also supply a misleading `X-Forwarded-For` header.
+> The address is also personal data. Disabling IP masking is resource-wide for Application Insights, and it did not improve the gateway records in my test. I kept it enabled for the separate bypass signal in Function requests, but that signal is only a clue: a direct request whose `ClientIP` differs from the gateway's internal address may have bypassed the gateway, while a caller can also supply a misleading `X-Forwarded-For` header.
+{: .prompt-info}
 
 ### Where a useful source address could come from
 
@@ -362,7 +364,7 @@ For a prompt agent, the caller is Microsoft-managed agent/tool-service compute, 
 
 For this setup, identity is more useful than IP. Entra-authenticated requests carry `azp`, `oid` and `tid`. With key authentication, the consumer key name appeared only on policy spans in my data, not on the `tools/call` spans, so caller attribution depends on whether a policy is active on that route.
 
-## Takeaway
+## 📝 Takeaway
 
 AI Gateway gives me MCP-aware spans, a trace ID spanning the agent and backend, caller identity in gateway logs and estimated model cost per call. The main operational catches are that its OTLP tables do not flow through Application Insights diagnostic settings, its logs do not show the caller IP in my tests, and tracing can retain sensitive prompts and tool results. 
 

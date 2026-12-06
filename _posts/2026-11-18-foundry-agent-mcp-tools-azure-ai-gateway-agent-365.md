@@ -277,7 +277,7 @@ az aig mcp update -g <rg> --gateway-name <gateway> -n <mcp-server> --blocked "[]
 
 Under 30 seconds later the tool answered normally again, and the M365 admin center showed it as **Enabled**. Nothing was put back in the 30 minutes I watched. The gateway is the only source of truth: Agent 365 keeps no desired state of its own, it shows and writes the MCP server's ARM properties. For Azure that's a write like any other - no priority, no protected field. An admin who looks again sees **Enabled**, with no hint that they once turned the tool off.
 
-> **What I'd like to see.** The M365 decision should take precedence: either the field is marked as managed by Agent 365 and protected from other writers, or Agent 365 keeps its own desired state, re-applies it and flags the drift in the admin center. Today neither happens. It's a preview, so I'm hoping this changes - and I'll update this post when it does.
+> **What I'd like to see.** The M365 decision should take precedence: either the field is marked as managed by Agent 365 and protected from other writers, or Agent 365 keeps its own desired state, re-applies it and flags the drift in the admin center. Today neither happens. Some Learn pages still label the Agent 365 side as preview, so I'm hoping this changes before it settles.
 {: .prompt-info}
 
 > **An M365 block is only as strong as the Azure RBAC on the gateway.** Owner or Contributor on the subscription or resource group is enough to undo it - silently, without any M365 role. Keep standing write access to the gateway away from workload teams (PIM for changes), and watch for writes that follow an Agent 365 block.
@@ -391,6 +391,9 @@ The second comes with the model import; the first you assign yourself (`AI Gatew
 > Connected models (AI gateway / BYOM) currently don't support Foundry **Guardrails** - and in testing that also means an explicitly assigned agent guardrail. The agent runs, Prompt Shields doesn't screen user input at the agent boundary, and **Defender (Security for AI) creates no behaviors** - no `BehaviorPromptShieldJailbreakBlock` in `BehaviorInfo`, which the same prompts produce on the direct route. If the gateway backend is a Foundry deployment, its own Prompt Shields still blocks the prompt, but because the agent streams the model call, it returns HTTP 200 with `status: incomplete` instead of HTTP 400. A gateway alias to a model without a content filter leaves the agent unfiltered. Agent memory and Foundry IQ aren't supported either. For a security agent, put content safety on the backend deployment - or on an API Management gateway with the `llm-content-safety` policy - before switching. And the direct path still exists: any agent version that references the deployment by name bypasses the gateway - and gets the guardrail and Defender behaviors back - so routing model traffic is a per-version decision.
 > <https://learn.microsoft.com/azure/foundry/agents/how-to/ai-gateway>
 {: .prompt-danger}
+
+> For now, I route only tool calls through the gateway and keep model calls in Foundry - the agent references the deployment directly. Losing Guardrails and Defender behaviors is too high a price for a security agent, unless a central model gateway is mandatory.
+{: .prompt-tip}
 
 ## 📡 Gateway Logs for Policies and Blocks
 
@@ -517,4 +520,4 @@ Open on my side: what an infrastructure-as-code redeploy of the MCP server does 
 
 ## 📝 Conclusion
 
-Moving an existing Foundry agent onto AI Gateway is a small change - one connection, one agent version, rollback intact - and it buys per-tool control from the M365 admin center, policies on the tool and model path, and denial codes that tell you why a call stopped. Just don't mistake the admin center's toggle for the last word: it holds only for traffic through the gateway, and only as long as nobody with write access on the Azure side undoes it. 🤞
+Moving an existing Foundry agent onto AI Gateway is a small change - one connection, one agent version, rollback intact - and it buys per-tool control from the M365 admin center, policies on the tool path, and denial codes that tell you why a call stopped. Just don't mistake the admin center's toggle for the last word: it holds only for traffic through the gateway, and only as long as nobody with write access on the Azure side undoes it. 🤞
