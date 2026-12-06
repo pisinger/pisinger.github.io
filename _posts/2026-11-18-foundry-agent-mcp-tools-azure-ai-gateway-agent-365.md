@@ -26,7 +26,8 @@ Microsoft draws the line like this: both belong to the same product family and A
 - **Azure AI Gateway** is the dedicated product for AI traffic. Platform teams publish approved models and tools, control access and consumption, and observe their use across applications and agents.
 - **AI gateway capabilities in Azure API Management** extend the API management model to AI backends. Teams manage model endpoints, MCP servers and other AI endpoints *alongside* their regular APIs. These capabilities stay available and supported.
 
-Put simply: if AI traffic is one more API type in an existing APIM estate, the APIM capabilities are fine. If you want a central AI control plane - with tool-level governance surfacing in M365 - it's AI Gateway.
+> Put simply: if AI traffic is one more API type in an existing APIM estate, the APIM capabilities are fine. If you want a central AI control plane - with tool-level governance surfacing in M365 - it's AI Gateway.
+{: .prompt-tip}
 
 For Agent 365, the difference is not cosmetic:
 
