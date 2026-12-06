@@ -1,5 +1,5 @@
 ---
-title: Govern Foundry Agent MCP Tools with Azure AI Gateway - Agent 365 Tool Blocking
+title: Azure AI Gateway - Govern Foundry Agent MCP Tools and Agent 365 Tool Blocking
 author: pit
 date: 2026-11-18
 categories: [blogging, tutorial]

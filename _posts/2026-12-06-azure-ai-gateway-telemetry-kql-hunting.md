@@ -1,5 +1,5 @@
 ---
-title: Hunting Azure AI Gateway Telemetry - MCP Tool Calls, Tokens, Cost and the Missing Client IP
+title: Azure AI Gateway - Agent Hunting - MCP Tool Calls, Tokens, Cost
 author: pit
 date: 2026-12-06
 categories: [blogging, tutorial]
@@ -21,9 +21,6 @@ This is the view I was after: what an agent run actually did, across every table
 Choose a run by setting `agentName`, pin a specific trace with `traceIdOverride`, or widen the result with `runCount`. Set `showAll` to include gateway phases, policies and backend log lines.
 
 **Where to run it:** in the Log Analytics workspace linked to the Application Insights resource receiving gateway telemetry. Application Insights Logs uses view names and won't recognize workspace tables such as `OTelSpans`. From Sentinel, prefix tables with `workspace("<linked-workspace-name>").` when querying another workspace. The time range must include the runs.
-
-<details markdown="1">
-<summary>Show the full end-to-end KQL query</summary>
 
 ```kql
 // what agent runs did, across every table they touch - no resource names needed
@@ -119,8 +116,6 @@ union isfuzzy=true
 | project TimeGenerated, Agent, Version, TraceId, Hop, Role, Table, Step, Detail, Status, DurationMs = round(DurationMs, 0), Extra
 ```
 
-</details>
-
 For this example, one Foundry prompt agent, one AI Gateway and one Azure Function MCP server all send telemetry to the same Application Insights resource. The default filters show model and tool calls; set `showAll` to `true` to include gateway phases, policies and backend log lines. You can select the latest run for an agent or pin a specific trace ID.
 
 The query combines these parts of the run:
@@ -179,7 +174,8 @@ Read top to bottom, the agent asks the model through the gateway, the model requ
 
 The content rows show which parts of the run have captured prompts, responses or tool results without putting the content itself into this result. That distinction matters: a trace can be operationally useful while still carrying sensitive data elsewhere.
 
-This is the finding I wanted from the “one place” view: a tool call is not just a gateway record. The same trace has the agent deciding to call it, the gateway routing it, the function executing it, the downstream Graph activity and the result returning to the agent. I can move from a suspicious tool name to the exact backend request, then see the model calls and cost around it.
+> This is the finding I wanted from the "one place" view: a tool call is not just a gateway record. The same trace has the agent deciding to call it, the gateway routing it, the function executing it, the downstream Graph activity and the result returning to the agent. I can move from a suspicious tool name to the exact backend request, then see the model calls and cost around it.
+{: .prompt-tip}
 
 The timing also tells a useful story. The function duration is close to the gateway client-span duration, so most of the time in these calls is spent in the function and downstream work. The separate gateway log arrives after the span and attaches the request outcome and consumer information after completion. For investigations, sort by time and trace ID; for latency analysis, compare the gateway and function rows for the same tool call.
 
@@ -193,27 +189,30 @@ The same query can show where a blocked tool call stopped. The agent records its
 | gateway | `OTelSpans` | `chat` | gpt-5.6-luna | model continues |
 | backend 🔧 | `AppRequests` |  -  |  -  | no backend call |
 
-That absence is meaningful: the tool was blocked before it reached the Function. The agent can still continue the run and produce a final answer, so a completed agent run does not mean every requested tool executed.
+> That absence is meaningful: the tool was blocked before it reached the Function. The agent can still continue the run and produce a final answer, so a completed agent run does not mean every requested tool executed.
+{: .prompt-info}
 
 ### Adapting the query
 
-Set `agentName` to the Foundry agent name you want to inspect. Leave it empty to include any agent.
-Set `traceIdOverride` to a known trace ID to pin a specific run; it takes precedence over the agent filter.
-Increase `runCount` to return several of the latest runs.
-Set `showAll` to `true` when diagnosing gateway phases, policy decisions or non-HTTP backend logs.
+- Set `agentName` to the Foundry agent name you want to inspect. Leave it empty to include any agent.
+- Set `traceIdOverride` to a known trace ID to pin a specific run; it takes precedence over the agent filter.
+- Set `runCount` to return several of the latest runs.
+- Set `showAll` to `true` when diagnosing gateway phases, policy decisions or non-HTTP backend logs.
+
 The query discovers the agent role from rows carrying `gen_ai.agent.name`; the remaining application roles in that trace are treated as backend components.
 If your environment does not have every table shown here, `union isfuzzy=true` can let the query return rows from the tables that do exist.
 That also means a missing table can be skipped, so confirm the linked workspace contains the gateway OTLP tables before treating a partial result as complete.
 
 ## Where the telemetry lands
 
-AI Gateway does not support diagnostic settings; telemetry goes through the gateway's **observability destination**. Mine points to the same Application Insights resource the function app uses, so gateway and function records land side by side. The gateway's role name is `[api-management]/apim-gateway`.
+> AI Gateway does not support diagnostic settings; telemetry goes through the gateway's **observability destination**. Mine points to the same Application Insights resource the function app uses, so gateway and function records land side by side. The gateway's role name is `[api-management]/apim-gateway`.
+{: .prompt-info}
 
 Application Insights is workspace-based. Its data is stored in the linked Log Analytics workspace, which may be a managed workspace Azure created for the component. The gateway sends OTLP, so its records land in `OTelSpans`, `OTelLogs`, and `OTelEvents`, not `AppDependencies` or `AppRequests`. In Application Insights, the `requests`, `dependencies`, and `traces` views combine both table families; in the workspace, the table name keeps them distinct.
 
 The diagram shows where each stream lands and which parts a diagnostic setting can copy to Sentinel:
 
-![Telemetry flow from Azure AI Gateway, the Foundry agent and MCP function through Application Insights to the linked workspace and Sentinel](/assets/img/posts/azure-ai-gateway-telemetry-kql-otelspans-tokens-client-ip/telemetry-tables.svg)
+![Telemetry flow from Azure AI Gateway, the Foundry agent and MCP function through Application Insights to the linked workspace and Sentinel](/assets/img/posts/azure-ai-gateway-telemetry-kql-hunting/telemetry-tables.svg)
 _From the source resource through Application Insights to its linked workspace. Diagnostic settings copy selected `App*` tables, but not the gateway's OTLP tables._
 
 The names look deceptively similar between the Application Insights view and workspace table. This is the mapping I had to keep straight while building and troubleshooting the query:
@@ -325,7 +324,10 @@ Model spans add the selected backend and routing attempt. Gateway logs add estim
 
 ## The missing client IP
 
-Every gateway `ClientIP` value in my data was `0.0.0.0`, even after I disabled Application Insights IP masking. The gateway's OTLP records did not include `client.address` or `X-Forwarded-For`. The function saw `192.168.0.1` for gateway calls, not the original caller. I sent a made-up `X-Forwarded-For` value through the gateway and directly to the function:
+> Every gateway `ClientIP` value in my data was `0.0.0.0`, even after I disabled Application Insights IP masking. 
+{: .prompt-info}
+
+The gateway's OTLP records did not include `client.address` or `X-Forwarded-For`. The function saw `192.168.0.1` for gateway calls, not the original caller. I sent a made-up `X-Forwarded-For` value through the gateway and directly to the function:
 
 | Path | Header sent | Function `ClientIP` |
 | --- | --- | --- |
@@ -362,4 +364,7 @@ For this setup, identity is more useful than IP. Entra-authenticated requests ca
 
 ## Takeaway
 
-AI Gateway gives me MCP-aware spans, a trace ID spanning the agent and backend, caller identity in gateway logs and estimated model cost per call. The main operational catches are that its OTLP tables do not flow through Application Insights diagnostic settings, its logs do not show the caller IP in my tests, and tracing can retain sensitive prompts and tool results. The [ai-gateway-agent-hunting.md reference](https://github.com/pisinger/scripts-lib/blob/main/agentic/ai-gateway-agent-hunting.md) has the supporting KQL queries; the full run query stays in this post.
+AI Gateway gives me MCP-aware spans, a trace ID spanning the agent and backend, caller identity in gateway logs and estimated model cost per call. The main operational catches are that its OTLP tables do not flow through Application Insights diagnostic settings, its logs do not show the caller IP in my tests, and tracing can retain sensitive prompts and tool results. 
+
+> The [ai-gateway-agent-hunting.md reference](https://github.com/pisinger/scripts-lib/blob/main/agentic/ai-gateway-agent-hunting.md) has the supporting KQL queries; the full run query stays in this post.
+{: .prompt-tip}
