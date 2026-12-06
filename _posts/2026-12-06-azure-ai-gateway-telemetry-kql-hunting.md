@@ -132,43 +132,7 @@ The query combines these parts of the run:
 
 ### Sample output: one run, all in one place
 
-```text
-TimeGenerated | Agent              | Hop           | Role           | Table           | Step                           | Detail                         | Status | DurationMs | Extra
---------------|--------------------|---------------|----------------|-----------------|--------------------------------|--------------------------------|--------|------------|---------------------------------
-09:05:23      | ps-phishing-triage | agent 🤖      | responsesapi   | AppDependencies | invoke_agent                   | gpt-5-6-luna                   |        |      25709 |
-09:05:23      | ps-phishing-triage | agent 🤖      | responsesapi   | AppGenAIContent | content invoke_agent           | gpt-5-6-luna                   |        |            | prompt response
-09:05:23      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | chat gpt-5.6-luna              | gpt-5-6-luna                   |        |       1762 |
-09:05:25      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log chat                       | gpt-5-6-luna                   | ✅ 200 |            | cost 0.00032134 USD azp 14b66384
-09:05:25      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | tools/call investigate_email   | investigate_email              |        |       1794 |
-09:05:26      | ps-phishing-triage | backend 🔧    | func-mcp-phish | AppRequests     | investigate_email              |                                | ✅ 200 |       1763 | client 192.168.0.1
-09:05:26      | ps-phishing-triage | downstream 🌐 | func-mcp-phish | AppTraces       | GET graph.microsoft.com        | /v1.0/security/incidents/6836  | ✅ 200 |            |
-09:05:26      | ps-phishing-triage | downstream 🌐 | func-mcp-phish | AppTraces       | POST graph.microsoft.com       | /v1.0/security/runHuntingQuery | ✅ 200 |            |
-09:05:26      | ps-phishing-triage | downstream 🌐 | func-mcp-phish | AppTraces       | POST graph.microsoft.com       | /v1.0/security/runHuntingQuery | ✅ 200 |            |
-09:05:27      | ps-phishing-triage | downstream 🌐 | func-mcp-phish | AppTraces       | POST graph.microsoft.com       | /v1.0/security/runHuntingQuery | ✅ 200 |            |
-09:05:27      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log execute_tool               | investigate_email              | ✅ 200 |            | key foundry-phishing-triage
-09:05:27      | ps-phishing-triage | agent 🤖      | responsesapi   | AppDependencies | execute_tool investigate_email | investigate_email              |        |       3744 |
-09:05:27      | ps-phishing-triage | agent 🤖      | responsesapi   | AppGenAIContent | content execute_tool           | investigate_email              |        |            | tool-result
-09:05:27      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | chat gpt-5.6-luna              | gpt-5-6-luna                   |        |       4230 |
-09:05:32      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log chat                       | gpt-5-6-luna                   | ✅ 200 |            | cost 0.00060578 USD azp 14b66384
-09:05:35      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | tools/call get_incident        | get_incident                   |        |        466 |
-09:05:35      | ps-phishing-triage | backend 🔧    | func-mcp-phish | AppRequests     | get_incident                   |                                | ✅ 200 |        460 | client 192.168.0.1
-09:05:36      | ps-phishing-triage | downstream 🌐 | func-mcp-phish | AppTraces       | GET graph.microsoft.com        | /v1.0/security/incidents/6836  | ✅ 200 |            |
-09:05:36      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log execute_tool               | get_incident                   | ✅ 200 |            | key foundry-phishing-triage
-09:05:36      | ps-phishing-triage | agent 🤖      | responsesapi   | AppDependencies | execute_tool get_incident      | get_incident                   |        |       1112 |
-09:05:36      | ps-phishing-triage | agent 🤖      | responsesapi   | AppGenAIContent | content execute_tool           | get_incident                   |        |            | tool-result
-09:05:36      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | chat gpt-5.6-luna              | gpt-5-6-luna                   |        |       1908 |
-09:05:37      | ps-phishing-triage | agent 🤖      | responsesapi   | AppGenAIContent | content execute_tool           | run_hunting_query              |        |            | tool-args tool-result
-09:05:37      | ps-phishing-triage | agent 🤖      | responsesapi   | AppDependencies | execute_tool run_hunting_query | run_hunting_query              |        |       6460 |
-09:05:38      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log chat                       | gpt-5-6-luna                   | ✅ 200 |            | cost 0.00059974 USD azp 14b66384
-09:05:41      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | tools/call run_hunting_query   | run_hunting_query              |        |        755 |
-09:05:41      | ps-phishing-triage | backend 🔧    | func-mcp-phish | AppRequests     | run_hunting_query              |                                | ✅ 200 |        750 | client 192.168.0.1
-09:05:42      | ps-phishing-triage | downstream 🌐 | func-mcp-phish | AppTraces       | POST graph.microsoft.com       | /v1.0/security/runHuntingQuery | ✅ 200 |            |
-09:05:42      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log execute_tool               | run_hunting_query              | ✅ 200 |            | key foundry-phishing-triage
-09:05:42      | ps-phishing-triage | gateway       | apim-gateway   | OTelSpans       | chat gpt-5.6-luna              | gpt-5-6-luna                   |        |       6722 |
-09:05:45      | ps-phishing-triage | agent 🤖      | responsesapi   | AppGenAIContent | content chat                   | gpt-5-6-luna                   |        |            | prompt response
-09:05:45      | ps-phishing-triage | agent 🤖      | responsesapi   | AppDependencies | chat gpt-5-6-luna              | gpt-5-6-luna                   |        |       4239 |
-09:05:49      | ps-phishing-triage | gateway       | apim-gateway   | OTelLogs        | log chat                       | gpt-5-6-luna                   | ✅ 200 |            | cost 0.00141582 USD azp 14b66384
-```
+![Sample output of one run, all in one place](/assets/img/posts/azure-ai-gateway-telemetry-kql-hunting/ai-gateway-telemetry-kql-sample.png)
 
 Read top to bottom, the agent asks the model through the gateway, the model requests `investigate_email`, the gateway forwards it, and the function calls Graph before returning its result to the model. Two more tool calls follow. The function request, gateway span and agent tool execution can be followed together; the outgoing Graph calls appear as `AppTraces` in this Python function because its SDK logs them as lines rather than dependency spans. Gateway log records arrive after their spans because the log is written when the request completes.
 
