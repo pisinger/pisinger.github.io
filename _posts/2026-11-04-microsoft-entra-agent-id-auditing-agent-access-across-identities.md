@@ -1,5 +1,5 @@
 ---
-title: Microsoft Entra Agent ID - Check Agent Permissions via API
+title: Entra Agent ID - Check Agent Permissions via API
 author: pit
 date: 2026-11-04
 last_modified_at: 2026-11-10

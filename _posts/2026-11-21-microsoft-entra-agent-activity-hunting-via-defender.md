@@ -1,5 +1,5 @@
 ---
-title: Microsoft Entra Agent ID - Hunt Agent Activity in Defender
+title: Entra Agent ID - Hunt Agent Activity in Defender
 author: pit
 date: 2026-11-21
 last_modified_at: 2026-11-22
