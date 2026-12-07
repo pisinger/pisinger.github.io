@@ -7,7 +7,7 @@ tags: [sentinel, defender, defender-xdr, urbac, unified-rbac, rbac, permissions,
 render_with_liquid: false
 ---
 
-While flattening the Defender role definitions for [Defender for Cloud - Built-in Azure Roles and Permissions](/posts/defender-for-cloud-built-in-azure-roles-permissions/), seven roles fell out of `Get-AzRoleDefinition` that had no business sitting in a Defender for Cloud list. They all carry the prefix `Defender Unified RBAC`, and the description Microsoft ships with them is circular to the point of being useless: *"This role is managed and assigned automatically by the Defender Unified RBAC system."*
+While flattening the Defender role definitions for [Defender for Cloud - Built-in Azure Roles and Permissions](/posts/defender-for-cloud-built-in-azure-roles-permissions/), seven roles fell out of `Get-AzRoleDefinition` that had no business sitting in a Defender for Cloud list. They all carry the prefix `Defender Unified RBAC`, and the description Microsoft ships with them is circular to the point of being useless: *"This role is managed and assigned automatically by the Defender Unified RBAC system."* In the Azure portal role picker the full description goes on a little further, covered in the activation section below.
 
 The permission sets are the giveaway. There is not a single `Microsoft.Security/*` action between them - it is `Microsoft.SecurityInsights/*` and `Microsoft.OperationalInsights/workspaces/*` all the way down. These are Azure-side role definitions supporting Microsoft Sentinel. When you activate a Sentinel workspace in **Microsoft Defender unified RBAC** (URBAC), the Defender portal synchronizes URBAC role assignments into Azure RBAC using these definitions.
 
@@ -184,6 +184,13 @@ Mapped back to their purpose, the seven definitions in my 3 September 2026 snaps
 | `Defender Unified RBAC Authorization Manager` | `1fd5d8bf-9037-4ede-89bf-680f798e2765` | Authorization plane - no `Actions` in the definition |
 
 The two Authorization roles carry no `Actions`, `NotActions` or `DataActions` at all in the snapshot I pulled - see the [appendix](#-appendix---full-role-definitions). Microsoft does not document what they are for, and an empty definition grants nothing on its own.
+
+The Azure portal does list these roles in the role picker when you add a role assignment to a user, group or managed identity. Select `Defender Unified RBAC Reader` and the role's description reads:
+
+> **Description:** Defender Unified RBAC Reader. This role is managed and assigned automatically by the Defender Unified RBAC system. Manual assignment of this role is not recommended, as the Defender Unified RBAC system may modify or remove it at any time based on system requirements.
+{: .prompt-info}
+
+That text is just the role's description, not a portal warning. The portal shows no separate prompt, so the only advice against assigning these roles is that last sentence of the description, which is easy to miss. Treat any `Defender Unified RBAC *` assignment you make by hand as temporary: the sync can change it or remove it without telling you. If an identity needs Sentinel access, grant it through a URBAC role in the Defender portal, or through a classic `Microsoft Sentinel *` role in Azure RBAC for workspaces that are not active in URBAC.
 
 The full permission tables for all seven roles, straight out of the role definitions, are in the [appendix](#-appendix---full-role-definitions) at the end of this post - they were originally captured in the [Defender for Cloud roles post](/posts/defender-for-cloud-built-in-azure-roles-permissions/).
 
