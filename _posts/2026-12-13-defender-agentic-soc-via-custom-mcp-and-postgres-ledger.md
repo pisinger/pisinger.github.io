@@ -34,6 +34,9 @@ The two Function Apps share one code package but have separate managed identitie
 > **Agent runtime agnostic by design.** The core of this sample is the Defender MCP and its PostgreSQL state, not the agent runtime. Evidence shaping, caching, memory, run ledger, budgets, and write gates all live behind the MCP, so Foundry agents, the Copilot harness, or another MCP-capable host use the same tools and share the same state. Foundry is where I run the agents today; it is not where the logic lives.
 {: .prompt-tip}
 
+![Repository tree: agents, docs, Jobs functions, Bicep infrastructure, the Defender MCP server, hunting queries, scripts, tools and GitHub workflows, with the purpose of each folder](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/repo-structure.svg)
+_Where things live in the repository: one folder per agent, one MCP, query sources by domain, and Bicep modules per area._
+
 ## 🧭 Why My Own MCP, and Why Foundry
 
 I used Sentinel's data exploration MCP a lot. It was easy to bring in, because Copilot and Foundry offered it as a ready-made connector. The recurring problem in my customer work was adoption: many tenants I worked with had not onboarded to the Sentinel data lake. Microsoft also has a Defender triage MCP, but when I started there was no equivalent native connector or tool for it in Copilot and Foundry, so for Defender data I ended up building my own MCP anyway. I also wanted control over three things a generic connector does not give me: how evidence is shaped before the model sees it, shared memory across agents, and very narrow write permissions. Owning the MCP gives me that, starting with the Defender data a tenant already has.
