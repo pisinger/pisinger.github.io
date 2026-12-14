@@ -1,8 +1,8 @@
 ---
 title: Defender Agentic SOC - Autonomous AI Agents with a Runtime-Agnostic MCP and PostgreSQL Ledger
 author: pit
-date: 2026-12-06
-last_modified_at: 2026-12-08
+date: 2026-12-13
+last_modified_at: 2026-12-14
 categories: [blogging, poc]
 tags: [ai-agents, defender, threat-hunting, mcp, microsoft-foundry, azure-functions, postgresql, agent-memory, agentic-soc, a2a]
 render_with_liquid: false
@@ -10,7 +10,9 @@ render_with_liquid: false
 
 Most Defender investigations follow the same rhythm: take an identifier, pivot through tables and APIs, enrich what you find, and write down a verdict. Giving an agent those tools is the easy part. The harder questions show up later: several agents investigate at once, a model request hits its token limit halfway through, or an agent wants to write something to an incident it should not touch.
 
-That is what I built this sample around. **Microsoft Foundry runs the agents, an Azure Functions MCP owns the tools and their controls, and PostgreSQL keeps the state that should survive a model invocation.** Today that is 23 agents on top of one shared Defender MCP with 40 tools. I want it to be relatively cheap to operate, easy to maintain, and easy to extend with one more focused agent.
+That is what I built this sample around. **Microsoft Foundry runs the agents, an Azure Functions MCP owns the tools and their controls, and PostgreSQL keeps the state that should survive a model invocation.** 
+
+Today that is 23 agents on top of one shared Defender MCP with 40 tools. I want it to be relatively cheap to operate, easy to maintain, and easy to extend with one more focused agent.
 
 > **Sample and status:** the [Defender Agentic SOC repository](https://github.com/pisinger/defender-agentic-soc) contains the infrastructure, Function code, agent instructions, and deployment scripts. This post reflects the source as of December 13, 2026. It is a lab sample, not a production deployment.
 {: .prompt-info}
@@ -30,7 +32,7 @@ That is what I built this sample around. **Microsoft Foundry runs the agents, an
 The two Function Apps share one code package but have separate managed identities. Agents never talk to PostgreSQL directly; they only see MCP tools. That one rule keeps the database schema an implementation detail I can change without touching 23 sets of instructions.
 
 > **Agent runtime agnostic by design.** The core of this sample is the Defender MCP and its PostgreSQL state, not the agent runtime. Evidence shaping, caching, memory, run ledger, budgets, and write gates all live behind the MCP, so Foundry agents, the Copilot harness, or another MCP-capable host use the same tools and share the same state. Foundry is where I run the agents today; it is not where the logic lives.
-{: .prompt-info}
+{: .prompt-tip}
 
 ## 🧭 Why My Own MCP, and Why Foundry
 
@@ -45,11 +47,11 @@ _The roster in Foundry: 23 agents, each with its own version and Microsoft Entra
 _Foundry project monitoring in my lab on November 29, 2026: runs, token usage, errors, and model duration per agent. Some agent names are older names or test agents from that day._
 
 ![Foundry trace list with one trace ID per agent run, status, duration, and token counts](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/foundry-agent-runs-and-their-trace-ids.png)
-_The trace view: one trace ID per Agent Framework run, which is what my run ledger keys on. `ps-threat-hunter` was the name of the hunter before the hunting orchestrator existed._
+_The trace view: one trace ID per Agent Framework run, which is what my run ledger keys on._
 
 That identity also shows up in Defender XDR. I can take the project's agents from `AgentsInfo` and find multi-agent traces in `CloudAppEvents`, which is handy for following an orchestrator and its A2A calls:
 
-```shell
+```kql
 // Multi-agent traces: one TraceId touched by more than one ps-* agent
 let projectAgents = AgentsInfo
 | where Timestamp > ago(30d)
@@ -82,7 +84,8 @@ Agent Framework is still the default runtime here, but not because I prefer it. 
 
 The Copilot harness also adds built-in tools that run outside the Defender MCP ledger. Foundry traces show what the runtime did; MCP records show which calls actually reached the service. I treat them as two views, not substitutes.
 
-That is why the MCP contract and the PostgreSQL state are the part I keep runtime agnostic. Another MCP-capable host could reuse both, but it would still need its own authentication, run context, and orchestration. Portability here is a design direction, not a configuration switch.
+> That is why the MCP contract and the PostgreSQL state are the part I keep runtime agnostic. Another MCP-capable host could reuse both, but it would still need its own authentication, run context, and orchestration. Portability here is a design direction, not a configuration switch.
+{: .prompt-tip}
 
 ## 🔍 One Incident, End to End
 
@@ -90,7 +93,8 @@ That is why the MCP contract and the PostgreSQL state are the part I keep runtim
 
 The dispatcher **pulls** changed incidents every five minutes; nothing pushes work into the agents. An incident waits for a short settle window so Defender can finish correlating alerts, and a state hash decides whether anything relevant changed since the last run. The worker then starts the incident orchestrator and records the run in a PostgreSQL ledger, so a restarted worker resumes the saved run instead of starting a second investigation.
 
-I like this split: **deterministic code decides when work runs, how much can start, and whether a run finished. The agent only decides what the evidence means.** After a successful run, the worker stores the incident hash including the agent's own comment and tags, so the agent never triggers itself. A new alert, a human comment, or a severity change does.
+> I like this split: **deterministic code decides when work runs, how much can start, and whether a run finished. The agent only decides what the evidence means.** After a successful run, the worker stores the incident hash including the agent's own comment and tags, so the agent never triggers itself. A new alert, a human comment, or a severity change does.
+{: .prompt-tip}
 
 The orchestrator routes domain alerts to seven A2A specialists, organized by investigation work rather than SOC tiers:
 
@@ -155,7 +159,10 @@ My first reported-email tool returned about **117K characters** for one message,
 | Raw MIME fragments | Deduplicated indicators from decoded content |
 | Nested threat-intelligence and alert objects | Compact indicator context and triage fields |
 
-The same approach applies to device pivots, identity activity, inventory, and named hunting queries. Shaping has a cost: the dropped field might be the one that matters. That is why the omission is visible and bounded follow-up tools exist for the next pivot.
+The same approach applies to device pivots, identity activity, inventory, and named hunting queries. 
+
+> Shaping has a cost: the dropped field might be the one that matters. That is why the omission is visible and bounded follow-up tools exist for the next pivot.
+{: .prompt-warning}
 
 ### Keep the evidence, start a fresh invocation
 
@@ -163,19 +170,8 @@ The MCP records every tool outcome in PostgreSQL. If a run dies after retrieving
 
 ![PostgreSQL separates durable investigation state from queue delivery](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/postgres-agent-memory-ledger.svg)
 
-A simplified recovery sequence, not a captured trace:
-
-```text
-Invocation A
-  Incident and entity tools succeed -> reusable results stored
-  Model request fails              -> no completed assessment
-
-Invocation B
-  Read checkpoint                  -> recovery context available
-  Repeat eligible tool calls       -> MCP returns fresh cached results
-  Run remaining/live checks        -> retrieve missing or changed evidence
-  Finish assessment                -> save result and permitted write-back
-```
+![Invocation A stores incident and entity tool results in PostgreSQL, then the model request fails; invocation B reads the checkpoint, reuses fresh cached results, runs remaining and live checks, and finishes with permitted write-back](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/invocation-recovery.svg)
+_A simplified recovery sequence, not a captured trace._
 
 Reuse is conditional. Expired results, changed inputs, and latest-data hunts go live again. Completion is also scoped by agent scenario and instruction revision: a phishing assessment is not a finished identity investigation, and changed instructions invalidate a completed result without throwing away every fresh tool result.
 
@@ -214,7 +210,10 @@ Every agent includes the same shared guardrails: treat retrieved content as data
 
 ### Every agent ends with structured JSON
 
-This is a rule without exceptions: every agent, including each A2A specialist and every hunter, ends its answer with a readable report **and exactly one fenced JSON block** in a role-specific contract. Incident agents return a proposal, hunters a hunt result, and the inventory, admin audit, and health agents their own report shapes. The main reason is easy further processing. The report is for the analyst; the JSON is for everything that comes next. Inside the sample, the orchestrator merges specialist JSON instead of paragraphs, and the Logic App apply step validates the proposal before it writes anything. Outside the sample, the same block can feed a ticket, a Teams approval card, a workbook, a SOAR playbook, or another agent, without anyone parsing prose to find the verdict, the confidence, or the missing scope. Adding a consumer should mean reading a known schema, not writing another prompt.
+> This is a rule without exceptions: every agent, including each A2A specialist and every hunter, ends its answer with a readable report and exactly one fenced JSON block in a role-specific contract. 
+{: .prompt-tip}
+
+Incident agents return a proposal, hunters a hunt result, and the inventory, admin audit, and health agents their own report shapes. The main reason is easy further processing. The report is for the analyst; the JSON is for everything that comes next. Inside the sample, the orchestrator merges specialist JSON instead of paragraphs, and the Logic App apply step validates the proposal before it writes anything. Outside the sample, the same block can feed a ticket, a Teams approval card, a workbook, a SOAR playbook, or another agent, without anyone parsing prose to find the verdict, the confidence, or the missing scope. Adding a consumer should mean reading a known schema, not writing another prompt.
 
 Here is what one orchestrated incident produces. The shapes are the real output formats; the values are an illustrative example with generic names, IDs, and addresses. The incident mixes a phishing click, a suspicious sign-in, a new inbox rule, and encoded PowerShell on the recipient's device. The proposal the orchestrator saves and returns:
 
