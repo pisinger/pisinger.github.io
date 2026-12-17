@@ -10,18 +10,23 @@ render_with_liquid: false
 
 Most Defender investigations follow the same rhythm: take an identifier, pivot through tables and APIs, enrich what you find, and write down a verdict. Giving an agent those tools is the easy part. The harder questions show up later: several agents investigate at once, a model request hits its token limit halfway through, or an agent wants to write something to an incident it should not touch.
 
-That is what I built this sample around. **Microsoft Foundry runs the agents, an Azure Functions MCP owns the tools and their controls, and PostgreSQL keeps the state that should survive a model invocation.**
+That is what I built this sample around. 
+
+- **Microsoft Foundry runs the agents**
+- **an Azure Functions MCP owns the tools and their controls**
+- **PostgreSQL keeps the state that should survive a model invocation**
 
 The agents work around the clock without anyone opening a chat. Changed incidents, scheduled hunts, inventory jobs, and threat campaigns start them, and they all share the same tools, memory, and report archive. My goals: 
 
 - autonomous first
-- cheap to run
+- relatively cheap to run
 - easy to maintain
 - easy to extend with one more focused agent
+- foundry prompt agents by default (simplicity)
 - agent runtime agnostic
 - central mcp and shared ledger
 
-![Your SOC, your agents: incident changes, scheduled hunts, inventory jobs, threat campaigns, and a Perception design idea start specialized agents that share one Defender MCP, a PostgreSQL ledger, and a Blob report archive](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/defender-agentic-soc-principles.svg)
+![Your SOC, your agents: incident changes, scheduled hunts, daily and weekly jobs, threat campaigns, and a Perception design idea start specialized agents that share one Defender MCP, a PostgreSQL ledger, and a Blob report archive](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/defender-agentic-soc-principles.svg)
 _The whole picture on one page: what starts the work, which agents pick it up, and the shared backbone. Dashed boxes are design ideas, not built._
 
 > **Sample and status:** the [Defender Agentic SOC repository](https://github.com/pisinger/defender-agentic-soc) contains the infrastructure, Function code, agent instructions, and deployment scripts. This post reflects the source as of December 17, 2026. It is a lab sample, not a production deployment.
@@ -85,7 +90,7 @@ CloudAppEvents
 The trace ID leads to the matching run in Foundry and in the MCP ledger.
 
 > Replace `<project-name>` with your Foundry project and confirm `AgentsInfo` and its fields exist in your tenant first. Coverage depends on the events the service emits, so a missing event is not proof that an agent did nothing. Defender Graph calls go through the MCP's own service identity, so downstream audit logs show that principal, not the agent.
-{: .prompt-tip}
+{: .prompt-info}
 
 Versioning matters for the same reason. The deployment fingerprints each agent's configuration and the served tool definitions and publishes a new version when either changes, so I always know which instructions and tool contract produced a verdict.
 
@@ -94,7 +99,7 @@ Foundry's [Agent Optimizer](https://learn.microsoft.com/azure/foundry/agents/con
 Agent Framework is still the default runtime. The [Copilot harness](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness) worked well in my tests, but one session can produce dozens of trace IDs, while my run ledger, checkpoints, and report archive key each run on one trace ID. Making it the default is the work I am on now. Its built-in tools also run outside the MCP ledger, so Foundry traces and MCP records stay two views, not substitutes.
 
 > That is why the MCP contract and the PostgreSQL state are the part I keep runtime agnostic. Another MCP-capable host could reuse both, but it would still need its own authentication, run context, and orchestration. Portability here is a design direction, not a configuration switch.
-{: .prompt-tip}
+{: .prompt-info}
 
 ## 🔍 One Incident, End to End
 
@@ -317,7 +322,8 @@ Recommended next steps
    ps-device-investigation v15 · trace <traceId> · 2026-12-06 14:55 UTC · verify before acting
 ```
 
-With case tasks enabled, each recommendation also becomes an analyst task on the Defender case, titled with a short hash of action and target so a re-run skips tasks that already exist. Every task description ends with "Analyst task only. The agent did not execute this response action."
+> With case tasks enabled, each recommendation also becomes an analyst task on the Defender case, titled with a short hash of action and target so a re-run skips tasks that already exist. Every task description ends with "Analyst task only. The agent did not execute this response action."
+{: .prompt-info}
 
 ```text
 Priority | Category    | Task title (shortened)                                             | Status
@@ -333,41 +339,23 @@ And this is what a real comment looks like in the Defender portal. This one is p
 ![AI triage comment in the Defender portal with evidence, gaps, recommended next steps, and the server-written footer](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/defender-xdr-agent-added-comment-sample.png)
 _A comment from my lab: evidence with defanged IPs, the gaps that were not retrieved, a next step, and the footer with agent and specialist versions, trace ID, and time._
 
-The contracts differ by role but follow the same rules: valid JSON only, no markdown inside string values, a `schema_version`, and for the standalone reports a `kind` that tells a consumer what it is looking at.
-
-| Agent type | Contract | What a consumer gets |
-|---|---|---|
-| Incident orchestrator and specialists | Incident proposal (`schema_version` 1.3) | Verdict, confidence, scope completeness, uncovered alerts, tags, recommended actions |
-| Hunters and hunting orchestrator | Hunt result | Status, a traffic light, one entry per hypothesis with verdict and queries run, open leads, coverage gaps |
-| Inventory, exposure, CVE, admin audit, detection engineering | Report with a `kind`, such as `tenant_inventory` or `defender_admin_audit` | Role-specific findings, coverage, and analyst actions |
-| Agent health | Run health report | `healthy`, `degraded`, `unhealthy`, or `unknown`, run and tool failure counts, the discovery gate, and runs that need attention |
-
-The hunt result matters as much as the proposal: a hypothesis that could not be tested comes back as `not_assessable` with its coverage gap, instead of disappearing from a paragraph.
-
-For incidents the server goes one step further. The agent saves its proposal through `save_investigation_memory`, the MCP validates it against the schema, normalizes it, and returns the canonical copy that the final answer must reproduce. The Logic App apply step then validates it again before anything is written. A consumer can rely on the shape; it still has to decide what the content allows.
-
-The more useful part is often the reasoning around a recommendation. `recommended_actions` names an action, target, priority, and evidence source; `actions_considered` explains what was weighed and rejected; `device_posture` and `cloud_exposure` add context without pretending to be attack evidence. None of it is executed.
-
-The `verify_entity_coverage` task in the example is a pattern I like: when an alert names a device the agents cannot find, the task asks the analyst whether it exists and is onboarded. Creating that task is not isolation, remediation, or proof the device is absent.
-
-One lesson from an early run: the model mangled a long alert ID while copying the saved proposal into its final message. The validated copy still sat in the `save_investigation_memory` tool output, so a workflow that reads the canonical tool result does not depend on another model-written copy.
-
-> A well-formed JSON block is an integration convenience, not permission to act. Validate it against the schema before a Logic App or another consumer does anything with it, and keep a human in the loop for response actions.
+> A well-formed JSON block is an integration convenience, not permission to act. Validate it against the schema before a Logic App or another consumer does anything with it, and keep a human in the loop for disruptive response actions.
 {: .prompt-warning}
 
-### Writes fail closed
-
-![Write gates: each write path passes a feature switch, a scenario policy, and per-run or per-hour budgets before reaching Defender](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/write-gates.svg)
+### Writes fail closed 
 
 Every write needs its feature switch, the right scenario policy, a Foundry run context, and room in its budget. The MCP write surface is asymmetric on purpose: comments, add-only tags, and escalation. No closing, no benign classification, no severity reduction. A wrong agent decision can make an incident more visible, never hide it, and that is exactly the opposite of what a prompt injection in a phishing mail would ask for.
 
-> One exception sits outside the MCP: the optional Logic App apply workflow can automatically resolve an incident with a malicious verdict when completeness and confidence checks pass. `-ProposeOnly` disables its write-back. Also, a scenario policy limits the tool, not the Graph grant behind it, so protect the Function identity as well.
+> One exception sits outside the MCP: the optional Logic App apply workflow can automatically resolve an incident with a malicious verdict when completeness and confidence checks pass.
 {: .prompt-warning}
 
-> On top sits one emergency switch. `AGENT_FULL_BLOCK` rejects MCP calls and blocks automatic Jobs starts and resumes. 
-{: .prompt-info}
+![Write gates: each write path passes a feature switch, a scenario policy, and per-run or per-hour budgets before reaching Defender](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/write-gates.svg)
 
-Campaign routines run in Foundry, not Jobs, so a routine can still fire, but its MCP calls fail, and the campaign sync script deletes campaign routines while the block is on. The switch does not cancel a response already running in Foundry or prevent a manual launch; that limit is part of the control's contract, not something a stronger prompt can fix.
+> On top sits one emergency switch. `AGENT_FULL_BLOCK` rejects MCP calls and blocks automatic Jobs starts and resumes. 
+{: .prompt-danger}
+
+> Campaign routines run in Foundry, not Jobs, so a routine can still fire, but its MCP calls fail, and the campaign sync script deletes campaign routines while the block is on. The switch does not cancel a response already running in Foundry or prevent a manual launch; that limit is part of the control's contract, not something a stronger prompt can fix.
+{: .prompt-info}
 
 ### Separate identities, one trusted caller boundary
 
