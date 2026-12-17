@@ -16,15 +16,17 @@ That is what I built this sample around.
 - **an Azure Functions MCP owns the tools and their controls**
 - **PostgreSQL keeps the state that should survive a model invocation**
 
-The agents work around the clock without anyone opening a chat. Changed incidents, scheduled hunts, inventory jobs, and threat campaigns start them, and they all share the same tools, memory, and report archive. My goals: 
+The agents work around the clock without anyone opening a chat. Changed incidents, scheduled hunts, inventory jobs, and threat campaigns start them, and they all share the same tools, memory, and report archive.
 
-- autonomous first
-- relatively cheap to run
-- easy to maintain
-- easy to extend with one more focused agent
-- foundry prompt agents by default (simplicity)
-- agent runtime agnostic
-- central mcp and shared ledger
+The idea is simple: own your agents, control your logic, keep the architecture lightweight. Seven principles guided the design:
+
+- **Autonomous first.** Triggers, not prompts.
+- **Cost-conscious.** Lightweight agents, efficient execution.
+- **Easy to maintain.** Prompt- and config-driven agents.
+- **Easy to extend.** One specialist at a time.
+- **Simple by default.** Foundry prompt agents.
+- **Agent Runtime agnostic.** One MCP, one shared ledger.
+- **Guardrails.** Bounded capabilities and auditable actions.
 
 ![Your SOC, your agents: incident changes, scheduled hunts, daily and weekly jobs, threat campaigns, and a Perception design idea start specialized agents that share one Defender MCP, a PostgreSQL ledger, and a Blob report archive](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/defender-agentic-soc-principles.svg)
 _The whole picture on one page: what starts the work, which agents pick it up, and the shared backbone. Dashed boxes are design ideas, not built._
@@ -99,7 +101,7 @@ Foundry's [Agent Optimizer](https://learn.microsoft.com/azure/foundry/agents/con
 Agent Framework is still the default runtime. The [Copilot harness](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness) worked well in my tests, but one session can produce dozens of trace IDs, while my run ledger, checkpoints, and report archive key each run on one trace ID. Making it the default is the work I am on now. Its built-in tools also run outside the MCP ledger, so Foundry traces and MCP records stay two views, not substitutes.
 
 > That is why the MCP contract and the PostgreSQL state are the part I keep runtime agnostic. Another MCP-capable host could reuse both, but it would still need its own authentication, run context, and orchestration. Portability here is a design direction, not a configuration switch.
-{: .prompt-info}
+{: .prompt-tip}
 
 ## 🔍 One Incident, End to End
 
@@ -346,9 +348,6 @@ _A comment from my lab: evidence with defanged IPs, the gaps that were not retri
 
 Every write needs its feature switch, the right scenario policy, a Foundry run context, and room in its budget. The MCP write surface is asymmetric on purpose: comments, add-only tags, and escalation. No closing, no benign classification, no severity reduction. A wrong agent decision can make an incident more visible, never hide it, and that is exactly the opposite of what a prompt injection in a phishing mail would ask for.
 
-> One exception sits outside the MCP: the optional Logic App apply workflow can automatically resolve an incident with a malicious verdict when completeness and confidence checks pass.
-{: .prompt-warning}
-
 ![Write gates: each write path passes a feature switch, a scenario policy, and per-run or per-hour budgets before reaching Defender](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/write-gates.svg)
 
 > On top sits one emergency switch. `AGENT_FULL_BLOCK` rejects MCP calls and blocks automatic Jobs starts and resumes. 
@@ -382,15 +381,16 @@ Logic Apps stay optional for routine work. The MCP already writes the orchestrat
 
 My default operating model is triggers, not someone opening a chat for every incident. Jobs timers and queues do most of the scheduling and recovery, Foundry cron routines run the threat campaigns, and chat and playbooks stay available for selected cases.
 
-In practice autonomous runs start in three ways. The diagram shows the two main ones:
+In practice autonomous runs start in four ways. The diagram shows the Jobs-driven paths:
 
-![Two kinds of autonomous runs: event-driven incident investigation and schedule-driven threat hunting, both started by the Jobs Function App and ending in gated writes](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/autonomous-runs.svg)
+![Autonomous runs: event-driven incident investigation, schedule-driven threat hunting and daily CVE snapshots, all started by Jobs; campaigns run from Foundry routines](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/autonomous-runs.svg)
 
 - **Incident investigation is event-driven.** A changed incident is the trigger, and the incident orchestrator works on exactly one incident per run. The output is an update on that incident: a comment, tags, maybe an escalation or an analyst task.
 - **Threat hunting is schedule-driven.** Nobody hands a hunter an incident. The clock starts the hunting orchestrator every six hours and the general hunter every night, and a due follow-up starts the hunter that queued it. The output is a hypothesis tested against the tenant: a hunt summary, at most a few corroborated alerts, and maybe one follow-up.
 - **Threat campaigns are routine-driven.** A Foundry cron routine starts the campaign hunter on the campaign's interval, for example every eight hours, until the campaign ends. Each run picks up the campaign memory from PostgreSQL and continues where the last one stopped.
+- **Context jobs are timer-driven.** Daily and weekly Jobs timers start the inventory, exposure, CVE finder, admin audit, detection engineering, and agent health agents and refresh the CVE snapshots. Their output is not an incident update but current tenant context, so the hunts stay grounded in what the tenant actually runs.
 
-All three share the same Defender MCP and the same PostgreSQL memory. That is what keeps adding the next agent cheap: a new incident specialist or hunter becomes one more A2A target of its orchestrator, without a new trigger, connector, or write path.
+All four share the same Defender MCP and the same PostgreSQL memory. That is what keeps adding the next agent cheap: a new incident specialist or hunter becomes one more A2A target of its orchestrator, without a new trigger, connector, or write path.
 
 Each autonomous path has its own brakes. For incidents, a daily run cap and a queue limit keep a burst of incidents from starting every agent at once, and autonomous starts wait until tenant discovery has stored a usable baseline.
 
@@ -448,6 +448,8 @@ The platform's own agent-security controls are another layer to evaluate; prompt
 ## 📝 Conclusion
 
 The pattern I want to keep is simple: a focused agent procedure on top of shared tools, durable evidence, and limits enforced in code. Adding a specialist should reuse the integration work, and a failed model invocation should not erase successful retrieval.
+
+The goal is not one giant agent that does everything. It is small, specialized agents that work together, without a human starting every conversation.
 
 The repository has the full details, from the Function settings to every agent's instructions. What comes next:
 
