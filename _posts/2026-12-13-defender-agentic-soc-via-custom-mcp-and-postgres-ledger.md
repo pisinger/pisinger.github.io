@@ -1,8 +1,8 @@
 ---
-title: Defender Agentic SOC - Autonomous AI Agents with a Runtime-Agnostic MCP and PostgreSQL Ledger
+title: Defender Agentic SOC - Autonomous AI Agents with a Runtime-Agnostic MCP and Postgres Ledger
 author: pit
 date: 2026-12-13
-last_modified_at: 2026-12-14
+last_modified_at: 2026-12-17
 categories: [blogging, poc]
 tags: [ai-agents, defender, threat-hunting, mcp, microsoft-foundry, azure-functions, postgresql, agent-memory, agentic-soc, a2a]
 render_with_liquid: false
@@ -10,11 +10,21 @@ render_with_liquid: false
 
 Most Defender investigations follow the same rhythm: take an identifier, pivot through tables and APIs, enrich what you find, and write down a verdict. Giving an agent those tools is the easy part. The harder questions show up later: several agents investigate at once, a model request hits its token limit halfway through, or an agent wants to write something to an incident it should not touch.
 
-That is what I built this sample around. **Microsoft Foundry runs the agents, an Azure Functions MCP owns the tools and their controls, and PostgreSQL keeps the state that should survive a model invocation.** 
+That is what I built this sample around. **Microsoft Foundry runs the agents, an Azure Functions MCP owns the tools and their controls, and PostgreSQL keeps the state that should survive a model invocation.**
 
-Today that is 23 agents on top of one shared Defender MCP with 40 tools. I want it to be relatively cheap to operate, easy to maintain, and easy to extend with one more focused agent.
+The agents work around the clock without anyone opening a chat. Changed incidents, scheduled hunts, inventory jobs, and threat campaigns start them, and they all share the same tools, memory, and report archive. My goals: 
 
-> **Sample and status:** the [Defender Agentic SOC repository](https://github.com/pisinger/defender-agentic-soc) contains the infrastructure, Function code, agent instructions, and deployment scripts. This post reflects the source as of December 13, 2026. It is a lab sample, not a production deployment.
+- autonomous first
+- cheap to run
+- easy to maintain
+- easy to extend with one more focused agent
+- agent runtime agnostic
+- central mcp and shared ledger
+
+![Your SOC, your agents: incident changes, scheduled hunts, inventory jobs, threat campaigns, and a Perception design idea start specialized agents that share one Defender MCP, a PostgreSQL ledger, and a Blob report archive](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/defender-agentic-soc-principles.svg)
+_The whole picture on one page: what starts the work, which agents pick it up, and the shared backbone. Dashed boxes are design ideas, not built._
+
+> **Sample and status:** the [Defender Agentic SOC repository](https://github.com/pisinger/defender-agentic-soc) contains the infrastructure, Function code, agent instructions, and deployment scripts. This post reflects the source as of December 17, 2026. It is a lab sample, not a production deployment.
 {: .prompt-info}
 
 ## 🧩 The Architecture at a Glance
@@ -26,10 +36,11 @@ Today that is 23 agents on top of one shared Defender MCP with 40 tools. I want 
 | Foundry agents | Investigation reasoning, A2A delegation, a readable report plus one structured JSON block per run |
 | MCP Function App | Defender evidence, hunting queries, memory, validation, caching, guarded writes |
 | Jobs Function App | The dispatcher: incident queue, scheduled hunts, follow-ups, tenant refreshes, agent timers |
-| PostgreSQL | Checkpoints, tool-step records, entity history, tenant context, run ledger |
+| PostgreSQL | Checkpoints, tool-step records, entity history, tenant context, CVE snapshots, campaign query memory, run ledger |
+| Blob storage | Full Markdown report per agent run, kept for 90 days |
 | Optional Logic Apps | Incident-triggered or manual starts; human-approval flows as a future pattern |
 
-The two Function Apps share one code package but have separate managed identities. Agents never talk to PostgreSQL directly; they only see MCP tools. That one rule keeps the database schema an implementation detail I can change without touching 23 sets of instructions.
+The two Function Apps share one code package but have separate managed identities. Agents never talk to PostgreSQL directly; they only see MCP tools. That one rule keeps the database schema an implementation detail I can change without touching 25 sets of instructions.
 
 > **Agent runtime agnostic by design.** The core of this sample is the Defender MCP and its PostgreSQL state, not the agent runtime. Evidence shaping, caching, memory, run ledger, budgets, and write gates all live behind the MCP, so Foundry agents, the Copilot harness, or another MCP-capable host use the same tools and share the same state. Foundry is where I run the agents today; it is not where the logic lives.
 {: .prompt-tip}
@@ -44,7 +55,7 @@ I used Sentinel's data exploration MCP a lot. It was easy to bring in, because C
 Foundry is where I prefer to run the agents. I can iterate on instructions in the playground, follow tool calls in the trace view, and version every agent. Each agent also gets its own [Microsoft Entra agent identity](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents#agent-identity-and-endpoint), which I would otherwise have to build myself.
 
 ![Foundry agent list with the incident orchestrator, its specialists, the hunting orchestrator, the hunters, and the standalone agents](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/foundry-agent-roster.png)
-_The roster in Foundry: 23 agents, each with its own version and Microsoft Entra agent identity._
+_The roster in Foundry: 25 agents, each with its own version and Microsoft Entra agent identity._
 
 ![Foundry project monitoring with agent runs, token usage, errors, and model duration across the agents](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/foundry-project-monitoring.png)
 _Foundry project monitoring in my lab on November 29, 2026: runs, token usage, errors, and model duration per agent. Some agent names are older names or test agents from that day._
@@ -78,14 +89,9 @@ The trace ID leads to the matching run in Foundry and in the MCP ledger.
 
 Versioning matters for the same reason. The deployment fingerprints each agent's configuration and the served tool definitions and publishes a new version when either changes, so I always know which instructions and tool contract produced a verdict.
 
-I also want an improvement loop beyond rewriting prompts by hand. Foundry's [Agent Optimizer](https://learn.microsoft.com/azure/foundry/agents/concepts/agent-optimizer-overview) can compare instructions, tool descriptions, and model candidates against evaluation data. The sample does not ship an evaluation dataset or promote optimized agents automatically.
+Foundry's [Agent Optimizer](https://learn.microsoft.com/azure/foundry/agents/concepts/agent-optimizer-overview) could add an improvement loop beyond hand-edited prompts, but the sample ships no evaluation dataset yet. With write tools attached, I would only optimize against isolated data or read-only permissions.
 
-> Optimization runs the agent many times. With write tools attached, evaluate only against isolated data or with read-only permissions, and review a candidate before you promote it.
-{: .prompt-warning}
-
-Agent Framework is still the default runtime here, but not because I prefer it. I would love to use the [Copilot harness](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness), and in my tests it worked pretty well. What held me back is correlation. My run ledger, memory checkpoints, and report archive key each run on its Foundry trace ID plus the agent scenario. The Copilot harness behaves differently: one session can produce dozens of trace IDs, so a single investigation no longer maps cleanly to one run record. Until that mapping is solid, Agent Framework stays the default, and making Copilot the default runtime is the work I am on now.
-
-The Copilot harness also adds built-in tools that run outside the Defender MCP ledger. Foundry traces show what the runtime did; MCP records show which calls actually reached the service. I treat them as two views, not substitutes.
+Agent Framework is still the default runtime. The [Copilot harness](https://learn.microsoft.com/azure/foundry/agents/how-to/use-tools-skills-copilot-harness) worked well in my tests, but one session can produce dozens of trace IDs, while my run ledger, checkpoints, and report archive key each run on one trace ID. Making it the default is the work I am on now. Its built-in tools also run outside the MCP ledger, so Foundry traces and MCP records stay two views, not substitutes.
 
 > That is why the MCP contract and the PostgreSQL state are the part I keep runtime agnostic. Another MCP-capable host could reuse both, but it would still need its own authentication, run context, and orchestration. Portability here is a design direction, not a configuration switch.
 {: .prompt-tip}
@@ -111,9 +117,9 @@ The orchestrator routes domain alerts to seven A2A specialists, organized by inv
 | Container | Which cluster, workload, or control-plane operation explains the alert? |
 | Cloud posture | What exposure around the affected Azure resources changes priority? |
 
-The orchestrator investigates the incident-wide picture itself (timeline, IoC spread, threat-intel matches) and owns every alert no specialist covers, such as Azure control-plane and resource alerts (even when a user ran the operation), DLP or IoC-only alerts. It runs in the main session, which has no A2A time limit, and merges its own assessment and the specialists' results into one assessment and one incident comment. An unavailable specialist or a failed query becomes a coverage gap, never an implicit benign result.
+The orchestrator investigates the incident-wide picture itself (timeline, IOC spread, threat-intel matches) and owns every alert no specialist covers, such as Azure control-plane and resource alerts (even when a user ran the operation), DLP or IOC-only alerts. It runs in the main session, which has no A2A time limit, and merges its own assessment and the specialists' results into one assessment and one incident comment. An unavailable specialist or a failed query becomes a coverage gap, never an implicit benign result.
 
-Every agent, including each specialist called through A2A, also archives its complete Markdown report in a private Blob container, grouped by date, agent, and root trace. The merged comment is what the analyst reads first; the individual reports are there when someone wants to check how a specialist got to its result.
+Every agent, including each specialist called through A2A, also archives its complete Markdown report in a private Blob container, grouped by date, agent, and root trace. A lifecycle rule deletes reports after 90 days. The merged comment is what the analyst reads first; the individual reports are there when someone wants to check how a specialist got to its result.
 
 ![agent-runs Blob container with a date and trace folder holding the orchestrator report and a subAgents folder](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/foundry-agent-response-artifact-on-storage-account.png)
 _One orchestrator run in the archive: date folders, then start time, agent prefix, and trace ID, with the specialist reports under `subAgents/`._
@@ -122,11 +128,12 @@ _One orchestrator run in the archive: date folders, then start time, agent prefi
 
 ![Agent mesh: incident orchestrator with A2A specialists, hunting orchestrator with focused hunters, the standalone nightly general hunter, and Jobs starting follow-ups directly](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/agent-mesh.svg)
 
-Hunting has three entry points, on purpose:
+Hunting has four entry points, on purpose:
 
-- **Focused hunts:** every six hours, Jobs starts the hunting orchestrator. It picks up to two of six hunters (user, email, apps, containers, AI agents, threat intel), based on available telemetry and what was least recently assessed.
+- **Focused hunts:** every six hours, Jobs starts the hunting orchestrator. It picks up to two of seven hunters (user, email, apps, secret access, containers, AI agents, threat intel), based on available telemetry and what was least recently assessed. The secret-access hunter compares Key Vault reads against each secret's own history: a secret nobody read for two weeks, suddenly read by a new caller from a new IP, is a better lead than any single failed request.
 - **Open-ended hunt:** the general hunter is not part of that mesh. It runs standalone every night at 02:00 UTC and starts from ingestion anomalies, alert hotspots, the exposure ranking, and its own hunt history. Its job is to find what no focused hypothesis asked about.
 - **Follow-ups:** any hunter may queue one delayed follow-up for a concrete open lead. Jobs starts **the hunter that queued it directly**, never through the orchestrator, because that hunter owns the context. A queued hypothesis is a request to look at current telemetry again, not evidence or a reason to raise an alert.
+- **Temporary campaigns:** `ps-hunter-campaign` reuses one agent for a short-lived, operator-defined mission, such as an emerging vulnerability or threat. Instead of building another permanent specialist or waiting for the next general hunt, you add a campaign file. More on that [below](#add-a-threat-campaign-in-minutes).
 
 Every hunter can raise a guarded Defender alert through the Microsoft Graph beta [`createAlert`](https://learn.microsoft.com/en-us/graph/api/security-alert-createalert?view=graph-rest-beta&tabs=http) action; Defender XDR does the correlation.
 
@@ -134,6 +141,32 @@ Every hunter can raise a guarded Defender alert through the Microsoft Graph beta
 _Four hunt alerts that Defender XDR correlated into one multi-stage incident. The incident orchestrator then investigated it, added its tags, and created a `verify_entity_coverage` task._
 
 The rest of the roster runs standalone: tenant inventory, exploitable CVEs, exposure prioritization, detection engineering, Defender administration auditing, and run health.
+
+### Add a threat campaign in minutes
+
+A new threat should not mean a new agent. A campaign is one JSON file and one sync command. This is the NemesIIS example, with the topic shortened:
+
+```json
+{
+  "campaign_id": "nemesis-iis-2026",
+  "agent_name": "ps-hunter-campaign",
+  "status": "active",
+  "topic": "Investigate NemesIIS (CVE-2026-142748) ... research exploitation and IOCs, find tenant IIS/ASP.NET servers, assess patch state and exposure, hunt w3wp.exe child processes and web shells. Exposure alone does not prove compromise.",
+  "starts_at": "2026-12-17T02:15:00Z",
+  "ends_at": "2027-01-28T02:00:00Z",
+  "review_at": "2027-01-20T12:00:00Z",
+  "interval_hours": 8
+}
+```
+
+1. **Write the mission.** Copy the file to `campaigns/<campaign-id>.json`. The topic is the whole brief: what to research, which assets matter, which behavior to hunt, and what does not count as evidence.
+2. **Sync the schedule.** `scripts/sync-hunt-campaign.ps1` writes the campaign to both Function Apps and creates one Foundry cron routine. No new agent, tool, or code deployment.
+3. **Let it run.** Every run researches current public reporting and Microsoft Graph threat intelligence articles, checks tenant exposure, and hunts. PostgreSQL keeps the tested queries and open questions, so the next run continues instead of starting over. Within 15 minutes after `ends_at`, a Jobs timer deletes the routine.
+
+The limits stay in code. MCP accepts campaign queries and alerts only for an active campaign assigned to the calling agent. Alerts share the usual hunt gates: at most three per run, deduplicated for 24 hours. A campaign runs for at most 90 days, and a 30-minute lease stops two runs of the same campaign from overlapping.
+
+> The agent sends only generic threat terms to public Web Search, never tenant data. Web search can cost money and runs outside Azure compliance boundaries. MCP does not check the start and end times; they only drive the managed routine and its cleanup.
+{: .prompt-warning}
 
 ## 🛠️ The Design Decisions Behind It
 
@@ -162,7 +195,7 @@ My first reported-email tool returned about **117K characters** for one message,
 | Raw MIME fragments | Deduplicated indicators from decoded content |
 | Nested threat-intelligence and alert objects | Compact indicator context and triage fields |
 
-The same approach applies to device pivots, identity activity, inventory, and named hunting queries. 
+The same approach applies to device pivots, identity activity, inventory, and named hunting queries.
 
 > Shaping has a cost: the dropped field might be the one that matters. That is why the omission is visible and bounded follow-up tools exist for the next pivot.
 {: .prompt-warning}
@@ -193,7 +226,9 @@ Most of what PostgreSQL holds is not investigation state but tenant context, ref
 | Entity alert history | Whether an entity alerts for the first time or all the time |
 | Closed incidents | How analysts decided before, including where they disagreed with the agents |
 
-This is what makes a hunt start from something real.
+Jobs refreshes this shared inventory independently of an agent run. Before spending a hunting query, an agent can check the tenant's available data sources and consult the cached asset and exposure context. It can then choose a hypothesis that fits the telemetry and assets actually present, rather than assuming every tenant has the same products or tables. This is what makes a hunt start from something real.
+
+The CVE finder makes device-level exposure reusable too. It runs the seven-day exploitable-CVE query for the top 100 Servers at 05:45 UTC and top 100 Workstations at 06:45 UTC. A complete result replaces only that device-type cohort in two dedicated PostgreSQL tables; failed and truncated runs leave the previous cohort intact, and a cohort is cleaned up seven days after its last refresh. `get_exploitable_cve_devices` gives hunters and the exposure prioritizer a Server cohort by default or the Workstation cohort on request, with age and stale status. The result helps choose a device hypothesis; fresh Defender telemetry still decides whether the hunt found behavior. The CVE report includes traffic lights where they clarify risk and displays public IPs in full unless masking is explicitly requested.
 
 > Stored context is a lead, not evidence. An exposed product or an ingestion anomaly is a starting point, not a finding; a previous benign closure is precedent, never an automatic exemption; and an empty query only describes the queried source and time window.
 {: .prompt-warning}
@@ -209,11 +244,11 @@ Graph Advanced Hunting stays the normal path. An opt-in Sentinel fallback can ta
 
 ### Behavior in instructions, limits in code
 
-Every agent includes the same shared guardrails: treat retrieved content as data, report gaps, never invent evidence, and stay within the assigned task. Common rules live in one shared include, so they do not drift between 23 agents. Instructions shape behavior; the hard limits sit in the MCP, where a prompt cannot argue with them.
+Every agent includes the same shared guardrails: treat retrieved content as data, report gaps, never invent evidence, and stay within the assigned task. Common rules live in one shared include, so they do not drift between 25 agents. Instructions shape behavior; the hard limits sit in the MCP, where a prompt cannot argue with them.
 
 ### Every agent ends with structured JSON
 
-> This is a rule without exceptions: every agent, including each A2A specialist and every hunter, ends its answer with a readable report and exactly one fenced JSON block in a role-specific contract. 
+> This is a rule without exceptions: every agent, including each A2A specialist and every hunter, ends its answer with a readable report and exactly one fenced JSON block in a role-specific contract.
 {: .prompt-tip}
 
 Incident agents return a proposal, hunters a hunt result, and the inventory, admin audit, and health agents their own report shapes. The main reason is easy further processing. The report is for the analyst; the JSON is for everything that comes next. Inside the sample, the orchestrator merges specialist JSON instead of paragraphs, and the Logic App apply step validates the proposal before it writes anything. Outside the sample, the same block can feed a ticket, a Teams approval card, a workbook, a SOAR playbook, or another agent, without anyone parsing prose to find the verdict, the confidence, or the missing scope. Adding a consumer should mean reading a known schema, not writing another prompt.
@@ -282,7 +317,7 @@ Recommended next steps
    ps-device-investigation v15 · trace <traceId> · 2026-12-06 14:55 UTC · verify before acting
 ```
 
-With case tasks enabled, the same recommendations become analyst tasks on the Defender case. The title carries a short hash of action and target, so a re-run skips tasks that already exist instead of duplicating them:
+With case tasks enabled, each recommendation also becomes an analyst task on the Defender case, titled with a short hash of action and target so a re-run skips tasks that already exist. Every task description ends with "Analyst task only. The agent did not execute this response action."
 
 ```text
 Priority | Category    | Task title (shortened)                                             | Status
@@ -293,13 +328,10 @@ medium   | investigate | AI recommendation: collect_investigation_package — de
 low      | investigate | AI recommendation: verify_entity_coverage — device:ws-fin-leg…     | new
 ```
 
-Each task description repeats the target, reason, and source specialist and ends with "Analyst task only. The agent did not execute this response action."
-
 And this is what a real comment looks like in the Defender portal. This one is part 2 of 3, because the server splits a longer result to fit the comment limit:
 
 ![AI triage comment in the Defender portal with evidence, gaps, recommended next steps, and the server-written footer](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/defender-xdr-agent-added-comment-sample.png)
 _A comment from my lab: evidence with defanged IPs, the gaps that were not retrieved, a next step, and the footer with agent and specialist versions, trace ID, and time._
-
 
 The contracts differ by role but follow the same rules: valid JSON only, no markdown inside string values, a `schema_version`, and for the standalone reports a `kind` that tells a consumer what it is looking at.
 
@@ -310,23 +342,7 @@ The contracts differ by role but follow the same rules: valid JSON only, no mark
 | Inventory, exposure, CVE, admin audit, detection engineering | Report with a `kind`, such as `tenant_inventory` or `defender_admin_audit` | Role-specific findings, coverage, and analyst actions |
 | Agent health | Run health report | `healthy`, `degraded`, `unhealthy`, or `unknown`, run and tool failure counts, the discovery gate, and runs that need attention |
 
-A shortened hunt result looks like this, and it shows why I want hunts in JSON too: a hypothesis that could not be tested says so, instead of disappearing from a paragraph.
-
-```json
-{
-  "status": "coverage_limited",
-  "traffic_light": "amber",
-  "hypotheses_items": [{
-    "id": "H1",
-    "area": "containers",
-    "verdict": "not_assessable",
-    "queries_run": 1,
-    "hits": 0
-  }],
-  "open_leads_items": [],
-  "coverage_gaps": ["No cluster process activity in the prior 24 hours."]
-}
-```
+The hunt result matters as much as the proposal: a hypothesis that could not be tested comes back as `not_assessable` with its coverage gap, instead of disappearing from a paragraph.
 
 For incidents the server goes one step further. The agent saves its proposal through `save_investigation_memory`, the MCP validates it against the schema, normalizes it, and returns the canonical copy that the final answer must reproduce. The Logic App apply step then validates it again before anything is written. A consumer can rely on the shape; it still has to decide what the content allows.
 
@@ -343,12 +359,15 @@ One lesson from an early run: the model mangled a long alert ID while copying th
 
 ![Write gates: each write path passes a feature switch, a scenario policy, and per-run or per-hour budgets before reaching Defender](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/write-gates.svg)
 
-Every write needs its feature switch, the right scenario policy, a Foundry run context, and room in its budget. The write surface is asymmetric on purpose: comments, add-only tags, and escalation. No closing, no benign classification, no severity reduction. A wrong agent decision can make an incident more visible, never hide it, and that is exactly the opposite of what a prompt injection in a phishing mail would ask for.
+Every write needs its feature switch, the right scenario policy, a Foundry run context, and room in its budget. The MCP write surface is asymmetric on purpose: comments, add-only tags, and escalation. No closing, no benign classification, no severity reduction. A wrong agent decision can make an incident more visible, never hide it, and that is exactly the opposite of what a prompt injection in a phishing mail would ask for.
 
-On top sits one emergency switch. `AGENT_FULL_BLOCK` rejects MCP calls and blocks automatic Jobs starts and resumes. It does not cancel a response already running in Foundry or prevent a manual launch; that limit is part of the control's contract, not something a stronger prompt can fix.
-
-> The optional Logic App apply workflow is the exception: it can automatically resolve an incident with a malicious verdict when completeness and confidence checks pass. `-ProposeOnly` disables its write-back. Also, a scenario policy limits the tool, not the Graph grant behind it, so protect the Function identity as well.
+> One exception sits outside the MCP: the optional Logic App apply workflow can automatically resolve an incident with a malicious verdict when completeness and confidence checks pass. `-ProposeOnly` disables its write-back. Also, a scenario policy limits the tool, not the Graph grant behind it, so protect the Function identity as well.
 {: .prompt-warning}
+
+> On top sits one emergency switch. `AGENT_FULL_BLOCK` rejects MCP calls and blocks automatic Jobs starts and resumes. 
+{: .prompt-info}
+
+Campaign routines run in Foundry, not Jobs, so a routine can still fire, but its MCP calls fail, and the campaign sync script deletes campaign routines while the block is on. The switch does not cancel a response already running in Foundry or prevent a manual launch; that limit is part of the control's contract, not something a stronger prompt can fix.
 
 ### Separate identities, one trusted caller boundary
 
@@ -373,16 +392,17 @@ Logic Apps stay optional for routine work. The MCP already writes the orchestrat
 
 ## ⏱️ Autonomous by Default, Stoppable by Design
 
-My default operating model is triggers, not someone opening a chat for every incident. Jobs timers and queues do the scheduling and recovery; chat and playbooks stay available for selected cases.
+My default operating model is triggers, not someone opening a chat for every incident. Jobs timers and queues do most of the scheduling and recovery, Foundry cron routines run the threat campaigns, and chat and playbooks stay available for selected cases.
 
-In practice I run two kinds of agents autonomously, and they start very differently:
+In practice autonomous runs start in three ways. The diagram shows the two main ones:
 
 ![Two kinds of autonomous runs: event-driven incident investigation and schedule-driven threat hunting, both started by the Jobs Function App and ending in gated writes](/assets/img/posts/defender-agentic-soc-via-custom-mcp-and-postgres-ledger/autonomous-runs.svg)
 
 - **Incident investigation is event-driven.** A changed incident is the trigger, and the incident orchestrator works on exactly one incident per run. The output is an update on that incident: a comment, tags, maybe an escalation or an analyst task.
 - **Threat hunting is schedule-driven.** Nobody hands a hunter an incident. The clock starts the hunting orchestrator every six hours and the general hunter every night, and a due follow-up starts the hunter that queued it. The output is a hypothesis tested against the tenant: a hunt summary, at most a few corroborated alerts, and maybe one follow-up.
+- **Threat campaigns are routine-driven.** A Foundry cron routine starts the campaign hunter on the campaign's interval, for example every eight hours, until the campaign ends. Each run picks up the campaign memory from PostgreSQL and continues where the last one stopped.
 
-Both share the same Jobs Function App, the same Defender MCP, and the same PostgreSQL memory. That is what keeps adding the next agent cheap: a new incident specialist or hunter becomes one more A2A target of its orchestrator, without a new trigger, connector, or write path.
+All three share the same Defender MCP and the same PostgreSQL memory. That is what keeps adding the next agent cheap: a new incident specialist or hunter becomes one more A2A target of its orchestrator, without a new trigger, connector, or write path.
 
 Each autonomous path has its own brakes. For incidents, a daily run cap and a queue limit keep a burst of incidents from starting every agent at once, and autonomous starts wait until tenant discovery has stored a usable baseline.
 
@@ -416,10 +436,11 @@ The flow I have in mind reuses patterns the sample already has:
 - **Request, don't wait.** A gated MCP tool records one request per incident in PostgreSQL, behind a feature switch and a daily session budget. Perception sessions consume Security Compute Units, so the budget belongs in code, not in the prompt. The orchestrator comments that it escalated and keeps its own verdict.
 - **Jobs owns the session.** Like incident runs and hunt follow-ups, the long-running part goes to Jobs. It reuses a session an analyst already started for the incident, or starts one through the [Perception MCP](https://learn.microsoft.com/security/agentic-security/agentic-security-mcp) or the [Graph beta agentic security API](https://learn.microsoft.com/graph/api/resources/agenticsecurity-apioverview?view=graph-rest-beta), then polls it with a bounded wait.
 - **A small agent writes the result.** When the session completes, Jobs starts a lightweight Perception incident update agent, `ps-perception-incident-update`, with the incident ID and the session ID, not the orchestrator again. It reads the Perception result and the orchestrator's saved assessment, summarizes what Perception found and where it differs, and writes one gated comment that links the session. No new hunts, no re-investigation, and the findings stay labeled as Perception's.
+- **Reuse the outcome.** Saved with the incident's memory, the Perception result can later serve as context for a follow-up investigation or another consumer, the same way the agents' own assessments do.
 
 I considered two simpler options. Attaching the Perception MCP directly to the orchestrator would keep it waiting for the session and leave SCU budget and deduplication to the model following instructions. Re-queuing the full orchestrator afterwards would repeat a whole multi-agent run just to report someone else's result. A dedicated Perception update agent is cheap, fast, and easy to reason about, and the rule stays the same as everywhere else: code decides when and how much, the agent decides what to say.
 
-> **Open design, not built.** There is no tool, setting, or Jobs handler for this in the sample yet. Open questions: which identity starts sessions and its Perception run access, Graph beta permissions, detecting an analyst-started session for the same incident, the escalation thresholds, and a reviewed comment-only write policy for `ps-perception-incident-update`, since today only the orchestrator may comment.
+> **Open design, not built.** There is no tool, setting, or Jobs handler for this in the sample yet. Open questions: which identity starts sessions and its Perception run access, Graph beta permissions, detecting an analyst-started session for the same incident, the escalation thresholds, how a Perception result is stored as memory, and a reviewed comment-only write policy for `ps-perception-incident-update`, since today only the orchestrator may comment.
 {: .prompt-info}
 
 ## ⚠️ Limits and What I Would Validate Next
@@ -427,13 +448,12 @@ I considered two simpler options. Attaching the Perception MCP directly to the o
 > **Lab boundary:** public endpoints, no private networking, and a shared Functions key for MCP access, with the trust limits described under identities above. Treat this as a lab sample until authentication and networking fit your environment.
 {: .prompt-warning}
 
-My next checks focus on outcomes rather than agent count:
+Recovery, verdict quality, and the write gates behave as intended in my lab. The open question is scale: my lab tenant is small, and a large tenant changes the numbers.
 
-- **Recovery:** does a new invocation reuse fresh steps and finish without duplicate writes?
-- **Quality:** do verdicts follow the evidence, with gaps visible and benign explanations checked?
-- **Cost:** how many tokens, upstream calls, and retries does one completed investigation need?
-- **Authorization:** can each production caller reach only its intended tools?
-- **Fallback:** does the workspace path preserve query meaning, time scope, and backend attribution under throttling?
+- **Model quota:** does the deployment's tokens-per-minute quota hold when an incident burst and scheduled hunts land at the same time, or do runs pile up in retries until they reach the daily cap?
+- **Graph limits:** [Advanced Hunting](https://learn.microsoft.com/graph/api/resources/security-api-overview?view=graph-rest-1.0#advanced-hunting) allows at least 45 calls per minute and a CPU allocation per tenant, both scaled by tenant size and shared with every other client. Do the shared query lease and `Retry-After` handling keep 25 agents inside that budget?
+- **Truncation:** a single hunting query returns at most 100,000 rows or 50 MB, and my tools shape and cap results further before the model sees them. In a lab, nothing important gets cut. In a large tenant, do bounded queries and shaped results still keep the evidence that matters, or do the caps start to hide it?
+- **Instruction tuning:** a large tenant brings more noise, more benign admin patterns, and more alerts per incident. I expect to keep tuning the agent instructions, such as escalation thresholds, benign checks, and which hunter gets picked, based on closed incidents and analyst feedback. That is prompt work, not model fine-tuning, and every change ships as a new agent version.
 
 The platform's own agent-security controls are another layer to evaluate; prompt guardrails and MCP checks do not replace runtime protection. I would check the current [Foundry Agent 365 integration guidance](https://learn.microsoft.com/azure/foundry/agents/concepts/agent-365-integration) for the chosen runtime instead of assuming protection comes with hosting in Foundry.
 
@@ -441,4 +461,11 @@ The platform's own agent-security controls are another layer to evaluate; prompt
 
 The pattern I want to keep is simple: a focused agent procedure on top of shared tools, durable evidence, and limits enforced in code. Adding a specialist should reuse the integration work, and a failed model invocation should not erase successful retrieval.
 
-The repository has the full details, from the Function settings to every agent's instructions. Next I want to measure how this behaves under real investigation load and close the production trust gaps, while keeping the tool contracts small enough to maintain.
+The repository has the full details, from the Function settings to every agent's instructions. What comes next:
+
+- **Copilot harness as default runtime**, once one investigation maps cleanly to one run record.
+- **Perception handoff**, so deep investigations start on purpose and their outcomes feed back into the agents' context.
+- **Human approval for disruptive actions** through Logic Apps exposed as MCP tools.
+- **Numbers instead of goals:** tokens, upstream calls, and cost per completed investigation under real load.
+
+All of it while closing the production trust gaps and keeping the tool contracts small enough to maintain.
