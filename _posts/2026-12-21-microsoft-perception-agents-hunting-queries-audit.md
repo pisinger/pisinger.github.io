@@ -1,5 +1,5 @@
 ---
-title: What Microsoft Perception Agents Hunt For - Auditing Agent KQL and Graph Calls in Defender
+title: What Microsoft Perception Agents Hunt For and How to Reveal It
 author: pit
 date: 2026-12-21
 categories: [blogging]
@@ -57,7 +57,18 @@ CloudAppEvents
 | summarize count() by User, Agent, ToolName
 ```
 
-The result has two kinds of rows. **RunAdvancedHuntingQuery** rows come from the Perception agent users (SecurityCopilotAgentUser-<id>), **query_lake** rows come from people and custom agents that query the data lake, so you see them only if your tenant is onboarded to the Sentinel data lake, not on ISOC. Advanced Hunting queries you run yourself through the Defender triage MCP are missing; their only trace is a Graph call in GraphAPIAuditEvents. To read the queries themselves, remove the final `summarize`.
+The result has two kinds of rows. **RunAdvancedHuntingQuery** rows come from the Perception agent users (SecurityCopilotAgentUser-<id>) and **query_lake** rows come from people and custom agents that query the data lake, so you see them only if your tenant is onboarded to the Sentinel data lake, not on ISOC. Advanced Hunting queries you run yourself through the Defender triage MCP are missing; their only trace is a Graph call in GraphAPIAuditEvents. To read the queries themselves, remove the final `summarize`.
+
+
+```text
+User                                           | Agent                        | ToolName                | count_
+-----------------------------------------------|------------------------------|-------------------------|-------
+SecurityCopilotAgentUser-<agent-a>@contoso.com | Detection Authoring Agent    | RunAdvancedHuntingQuery | 447
+SecurityCopilotAgentUser-<agent-b>@contoso.com | Attack Investigation Agent   | RunAdvancedHuntingQuery | 189
+SecurityCopilotAgentUser-<agent-c>@contoso.com | Posture Prioritization Agent | RunAdvancedHuntingQuery | 120
+john.doe@contoso.com                           | John Doe                     | query_lake              | 18
+SecurityCopilotAgentUser-<agent-d>@contoso.com | Threat Intelligence Agent    | RunAdvancedHuntingQuery | 5
+```
 
 > **Agent user versus agent identity** - the most important distinction in this whole exercise. Every agent shows up in `IdentityInfo` twice, usually under the same display name: once as an **agent user** (Type `User`, UPN `SecurityCopilotAgentUser-<guid>`) and once as an **agent identity** (Type `ServiceAccount`, a service principal). The agent user is what Defender's unified RBAC (URBAC) authorizes, so hunting through the Sentinel tools, Defender API reads, and incident actions run under it. Direct Graph and Azure calls run under the agent identity. The audit records name them differently, too: tool runs and Defender actions carry the agent user's `AccountObjectId`, while Graph calls by the agent identity appear only in `GraphAPIAuditEvents.ServicePrincipalId`. If you search for one ID only, you see half of an agent.
 {: .prompt-warning}
