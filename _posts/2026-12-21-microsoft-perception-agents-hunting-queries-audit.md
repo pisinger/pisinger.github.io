@@ -7,26 +7,57 @@ tags: [microsoft-perception, ai-agents, agentic-soc, defender-xdr, microsoft-sen
 render_with_liquid: false
 ---
 
-I have been working with Microsoft Perception since early November as part of the preview, mostly through its MCP server driven from GitHub Copilot, which is my default way in. It is still a fairly new topic, but it comes up more and more often in customer conversations. A lot happens behind each session: the Attack Investigation Agent pivots through sign-ins and cloud app activity, the Detection Authoring Agent drafts detections, and the Posture Prioritization Agent scores exposure. 
+I have been working with Microsoft Perception since early November as part of the preview, mostly through its MCP server driven from GitHub Copilot, which is my default way in. It is still a fairly new topic, but it comes up more and more often in customer conversations. 
+
+A lot happens behind each session: the Attack Investigation Agent pivots through sign-ins and cloud app activity, the Detection Authoring Agent drafts detections, and the Posture Prioritization Agent scores exposure. 
 
 > The session outputs show what the agents concluded, but I was curious about something else: **what are these agents actually hunting for?** Partly to understand them, and partly, I admit, to peek over their shoulder for ideas for my own hunting.
 {: .prompt-info}
 
 There is no fixed list to look up. I would expect some queries to come straight from the agents' instructions or playbooks, but most of the hunting to be model driven, with the agents writing queries as they go, so the KQL varies from run to run. Microsoft's [operations guidance](https://learn.microsoft.com/security/agentic-security/operations/supervise-and-measure#verify-and-dispute-agent-conclusions) reflects that: the queries the Attack Investigation Agent runs are not documented, and consequential findings should be reproduced with your own hunting. I wanted to understand how these agents behave: which tools they call, what they query, and in what order.
 
-The place to look was clear from the start. Perception agents should not reach tenant data any differently than your own agents in Foundry, or GitHub Copilot in VS Code through the Defender and Sentinel MCP servers, so their tool calls end up in the same [Microsoft 365 unified audit log](https://learn.microsoft.com/purview/audit-log-activities), where `CloudAppEvents` carries the full KQL of every hunting query. The permissions granted during agent setup point the same way: Defender unified RBAC for the agent user, and regular Microsoft Graph application permissions and Azure roles for the agent identity. For the Recon Agent, whose grants are documented, that is `User.Read.All`, `Reader`, and the like, the same permissions an app of your own would get. Together with `GraphAPIAuditEvents`, that lets you read what each agent queried, learn from how it writes KQL, and see what it touches outside the hunting tool.
+Honestly, I did not expect to find the KQL at all. I knew full query text from the Sentinel data lake exploration tools: when you run `query_lake` yourself, or one of your custom agents in Foundry does, the query is audited in `CloudAppEvents`. But I was pretty sure the Perception agents don't rely on data lake exploration. They hunt in Advanced Hunting through the Defender triage tools, and that path is not audited the same way. When I use the Defender triage MCP from within GitHub Copilot, my `RunAdvancedHuntingQuery` calls are not recorded as Sentinel AI tool runs. They show up only as Graph calls to `security/runHuntingQuery` in `GraphAPIAuditEvents`, which records the endpoint but not the query payload.
+
+> Surprisingly, for Perception the Defender triage tools are audited, including the full KQL. Every `RunAdvancedHuntingQuery` call by a Perception agent lands in `CloudAppEvents` as a Sentinel AI tool run, with the query in its input parameters. The same tool used by you through the Defender triage MCP is not.
+{: .prompt-info}
+
+The permissions granted during agent setup also tell you where else to look: Defender unified RBAC for the agent user, and regular Microsoft Graph application permissions and Azure roles for the agent identity. 
 
 > All queries in this post, plus a few more, with generalized sample results, are in the [Perception agent hunting query pack](https://github.com/pisinger/hunting/blob/main/perception-agent-hunting.md).
 {: .prompt-tip}
 
 ## 🧭 Where agent hunting is recorded
 
-The records are `SentinelAIToolRunStarted` and `SentinelAIToolRunCompleted` under the `Sentinel` workload. They cover every tool call that goes through the Sentinel tool layer, by people and by agents. Most tool names match the [triage collection](https://learn.microsoft.com/azure/sentinel/datalake/sentinel-mcp-triage-tool) of the Sentinel MCP server (`https://sentinel.microsoft.com/mcp/triage`), with a few from other collections, such as `query_lake` and `search_tables`. So the agents most probably use the same Sentinel MCP tools you can connect to from your own MCP client, which would explain why their calls are recorded here. The records land in `CloudAppEvents` with the operation in `ActionType` and the full audit record in `RawEventData`. The fields that matter:
+The records are `SentinelAIToolRunStarted` and `SentinelAIToolRunCompleted` under the `Sentinel` workload. They cover every tool call that goes through the Sentinel tool layer, by people and by agents. Most tool names match the [triage collection](https://learn.microsoft.com/azure/sentinel/datalake/sentinel-mcp-triage-tool) of the Sentinel MCP server (`https://sentinel.microsoft.com/mcp/triage`), plus `query_lake` and `search_tables` from the [data exploration collection](https://learn.microsoft.com/azure/sentinel/datalake/sentinel-mcp-data-exploration-tool) (`https://sentinel.microsoft.com/mcp/data-exploration`). Data exploration tool runs are recorded for everyone, whether you call them yourself or a custom agent does. The triage tools are different: the agents use the same ones you can connect to from your own MCP client, but only Perception's calls are recorded here, yours are not. The records land in `CloudAppEvents` with the operation in `ActionType` and the full audit record in `RawEventData`. The fields that matter:
 
 - `UserId` is the caller. Agents appear as `SecurityCopilotAgentUser-<id>`; the GUID in that UPN is not the agent's Entra object ID.
 - `AccountDisplayName` and `AccountObjectId` resolve the caller to the agent name, such as `Attack Investigation Agent`, and its real object ID.
 - `ToolName` is the tool, for example `RunAdvancedHuntingQuery`, `GetAlertById`, or `FetchAdvancedHuntingTablesDetailedSchema`.
-- `InputParameters` holds the tool input. For `RunAdvancedHuntingQuery`, that is the KQL itself, in `kqlQuery`.
+- `InputParameters` holds the tool input. For `RunAdvancedHuntingQuery`, that is the KQL itself, in `kqlQuery`; for `query_lake`, it is in `query`, together with the `workspaceId`.
+
+To check which callers in your tenant have their KQL recorded, this query covers both hunting tools, Advanced Hunting through the Defender triage tools and the Sentinel data lake through `query_lake`, and counts the runs that carry a query per user, agent, and tool:
+
+```kql
+CloudAppEvents
+| where Timestamp > ago(30d)
+| where ActionType == "SentinelAIToolRunCompleted"
+| extend R = RawEventData
+| extend ToolName = tostring(R.ToolName)
+| where ToolName in ("RunAdvancedHuntingQuery", "query_lake")
+| extend Input = parse_json(tostring(R.InputParameters))
+| project Timestamp, ToolName,
+    Source = iff(ToolName == "query_lake", "Sentinel data lake", "Advanced Hunting"),
+    User = tostring(R.UserId), Agent = AccountDisplayName,
+    Workspace = tostring(Input.workspaceId),
+    Query = coalesce(tostring(Input.query), tostring(Input.kqlQuery)),
+    TablesRead = R.TablesRead, DurationMs = toint(R.ExecutionDuration),
+    Failure = tostring(R.FailureReason)
+| order by Timestamp desc
+| where isnotempty(Query)
+| summarize count() by User, Agent, ToolName
+```
+
+The result has two kinds of rows. **RunAdvancedHuntingQuery** rows come from the Perception agent users (SecurityCopilotAgentUser-<id>), **query_lake** rows come from people and custom agents that query the data lake, so you see them only if your tenant is onboarded to the Sentinel data lake, not on ISOC. Advanced Hunting queries you run yourself through the Defender triage MCP are missing; their only trace is a Graph call in GraphAPIAuditEvents. To read the queries themselves, remove the final `summarize`.
 
 > **Agent user versus agent identity** - the most important distinction in this whole exercise. Every agent shows up in `IdentityInfo` twice, usually under the same display name: once as an **agent user** (Type `User`, UPN `SecurityCopilotAgentUser-<guid>`) and once as an **agent identity** (Type `ServiceAccount`, a service principal). The agent user is what Defender's unified RBAC (URBAC) authorizes, so hunting through the Sentinel tools, Defender API reads, and incident actions run under it. Direct Graph and Azure calls run under the agent identity. The audit records name them differently, too: tool runs and Defender actions carry the agent user's `AccountObjectId`, while Graph calls by the agent identity appear only in `GraphAPIAuditEvents.ServicePrincipalId`. If you search for one ID only, you see half of an agent.
 {: .prompt-warning}
@@ -362,41 +393,40 @@ union
 ```
 
 ```text
-Agent                                                         | Identity       | Source                 | Activity                                                             | Calls
---------------------------------------------------------------|----------------|------------------------|----------------------------------------------------------------------|------
-Attack Investigation Agent                                    | agent user     | CloudAppEvents         | SentinelAIToolRunCompleted                                           | 312
-Attack Investigation Agent                                    | agent user     | GraphAPIAuditEvents    | POST /v1.0/security/runHuntingQuery                                  | 234
-Attack Investigation Agent                                    | agent user     | GraphAPIAuditEvents    | GET /v1.0/security/alerts_v2/<id>                                    | 173
-Attack Investigation Agent                                    | agent user     | GraphAPIAuditEvents    | GET /v1.0/security/incidents/<id>                                    | 168
-Detection Authoring Agent                                     | agent user     | CloudAppEvents         | SentinelAIToolRunCompleted                                           | 503
-Detection Authoring Agent                                     | agent user     | GraphAPIAuditEvents    | POST /v1.0/security/runHuntingQuery                                  | 458
-Detection Authoring Agent                                     | agent user     | GraphAPIAuditEvents    | GET /beta/security/getHuntingSchema                                  | 36
-Phishing Triage Agent (Security Copilot)                      | agent user     | GraphAPIAuditEvents    | GET /v1.0/users/<id>                                                 | 51331
-Phishing Triage Agent (Security Copilot)                      | agent user     | CloudAppEvents         | AddTagsToIncident                                                    | 6
-Phishing Triage Agent (Security Copilot)                      | agent user     | CloudAppEvents         | AdminMailAccess                                                      | 2
-Recon Agent                                                   | agent identity | GraphAPIAuditEvents    | GET /v1.0/reports/authenticationMethods/userRegistrationDetails/<id> | 181
-Recon Agent                                                   | agent identity | GraphAPIAuditEvents    | GET /v1.0/directoryRoles(<id>)/members                               | 60
-Recon Agent                                                   | agent identity | GraphAPIAuditEvents    | GET /v1.0/roleManagement/directory/roleDefinitions/<id>              | 56
-Recon Agent                                                   | agent identity | GraphAPIAuditEvents    | GET /v1.0/identity/conditionalAccess/policies                        | 6
-Recon Agent                                                   | agent identity | EntraIdSpnSignInEvents | sign-in: Azure Resource Manager                                      | 8
-Recon Agent                                                   | agent identity | EntraIdSpnSignInEvents | sign-in: Microsoft Authorization Service Dataplane                   | 5
-Identity Protection Risk Remediation Agent (Security Copilot) | agent identity | GraphAPIAuditEvents    | GET /beta/riskyUsers                                                 | 31
+Agent                                    | Identity       | Source                 | Activity                                                             | Calls
+-----------------------------------------|----------------|------------------------|----------------------------------------------------------------------|------
+Attack Investigation Agent               | agent user     | CloudAppEvents         | SentinelAIToolRunCompleted                                           | 312
+Attack Investigation Agent               | agent user     | GraphAPIAuditEvents    | POST /v1.0/security/runHuntingQuery                                  | 234
+Attack Investigation Agent               | agent user     | GraphAPIAuditEvents    | GET /v1.0/security/alerts_v2/<id>                                    | 173
+Attack Investigation Agent               | agent user     | GraphAPIAuditEvents    | GET /v1.0/security/incidents/<id>                                    | 168
+Detection Authoring Agent                | agent user     | CloudAppEvents         | SentinelAIToolRunCompleted                                           | 503
+Detection Authoring Agent                | agent user     | GraphAPIAuditEvents    | POST /v1.0/security/runHuntingQuery                                  | 458
+Detection Authoring Agent                | agent user     | GraphAPIAuditEvents    | GET /beta/security/getHuntingSchema                                  | 36
+Phishing Triage Agent (Security Copilot) | agent user     | GraphAPIAuditEvents    | GET /v1.0/users/<id>                                                 | 51331
+Phishing Triage Agent (Security Copilot) | agent user     | CloudAppEvents         | AddTagsToIncident                                                    | 6
+Phishing Triage Agent (Security Copilot) | agent user     | CloudAppEvents         | AdminMailAccess                                                      | 2
+Recon Agent                              | agent identity | GraphAPIAuditEvents    | GET /v1.0/reports/authenticationMethods/userRegistrationDetails/<id> | 181
+Recon Agent                              | agent identity | GraphAPIAuditEvents    | GET /v1.0/directoryRoles(<id>)/members                               | 60
+Recon Agent                              | agent identity | GraphAPIAuditEvents    | GET /v1.0/roleManagement/directory/roleDefinitions/<id>              | 56
+Recon Agent                              | agent identity | GraphAPIAuditEvents    | GET /v1.0/identity/conditionalAccess/policies                        | 6
+Recon Agent                              | agent identity | EntraIdSpnSignInEvents | sign-in: Azure Resource Manager                                      | 8
+Recon Agent                              | agent identity | EntraIdSpnSignInEvents | sign-in: Microsoft Authorization Service Dataplane                   | 5
 ```
 
 What stood out:
 
-- **Graph records more hunting calls than the tool layer.** The Attack Investigation Agent has 234 `runHuntingQuery` calls in Graph against 189 completed tool runs. I don't know what accounts for the difference, so I count the Graph calls as the upper bound.
+- **Graph records more hunting calls than the tool layer.** The Attack Investigation Agent has 234 `runHuntingQuery` calls in Graph against 189 completed tool runs. I don't know what accounts for the difference, so I count the Graph calls as the upper bound. The Graph call is the same one you see when you use the Defender triage MCP yourself, only for the agent it comes with a tool run record that holds the KQL.
 - **Some reads bypass the hunting tool entirely.** The Attack Investigation Agent reads incidents and alerts directly through `security/incidents` and `security/alerts_v2`, and the Detection Authoring Agent pulls the hunting schema through `getHuntingSchema`.
 - **Large numbers need a second look.** Agents are taken from `IdentityInfo`, so the Security Copilot and Purview agents show up too. The Triage Agent I enabled in Perception appears under the agent user `Phishing Triage Agent (Security Copilot)`, with over 50,000 Graph `users` calls in 30 days. That looked like broad directory access until I checked the targets: almost all of them read the agent's own user object (`$select=id,displayName,mail,userPrincipalName,department,…`). The same identity runs around 13 Security Copilot threads every 10 minutes, around the clock since it was enabled, while there were three user-reported email alerts in the same period. Its actual triage work is a short burst: a mail preview through `AdminMailAccess` (`GetMailPreviewUrl`), threat intelligence reputation and WHOIS lookups, and an `Agent` tag on the incident.
 
-> The Triage Agent in Perception goes by three names: `Phishing Triage Agent (Security Copilot)` for its agent user in the audit records, `TriageAgent` for its agent identity, and `Global.Microsoft.Defender.TriageAgent` in `AgentsInfo`, at least in my setup, where Security Copilot was already in use. I have not verified whether the name is different in environments that never used Security Copilot. Filter on the object IDs of its agent user and agent identity rather than the display name if you want a stable match.
+> The Triage Agent in Perception goes by three names: **Phishing Triage Agent (Security Copilot)** for its agent user in the audit records, **TriageAgent** for its agent identity, and **Global.Microsoft.Defender.TriageAgent** in `AgentsInfo`, at least in my setup, where Security Copilot was already in use. I have not verified whether the name is different in environments that never used Security Copilot. Filter on the object IDs of its agent user and agent identity rather than the display name if you want a stable match.
 {: .prompt-info}
 
 ### Recon Agent - Entra inventory and Azure visibility
 
 The Recon Agent works only under its agent identity. It has no tool runs and nothing under its agent user, which first made me conclude it had never run. Under its agent identity, it made 337 Graph calls on one day, almost all within 13 minutes: MFA registration details for users (`reports/authenticationMethods/userRegistrationDetails`), the members of every directory role, role definitions and assignments, Conditional Access policies, security defaults, the authorization policy, sign-in logs, and group memberships. That is an Entra posture inventory.
 
-It also has Azure subscription access, and its agent identity signed in to Azure Resource Manager eight times on three days (December 3, 15, and 16), while its Graph calls appear only on December 16. What it read there is not recorded anywhere I could find: nothing in `CloudAuditEvents` in 30 days and nothing in `AzureActivity` in 60 days, under its object ID or app ID. The Activity log behind both tables [doesn't typically capture read operations](https://learn.microsoft.com/azure/azure-monitor/fundamentals/activity-log). Sensitive `list*` actions are the exception: they land in `CloudAuditEvents` as `CloudAuditEventGet`, for example `listKeys` on storage, Cognitive Services, and function apps, or `listCallbackUrl` on Logic Apps. The Recon Agent had none of those on its sign-in days, so a read-only recon of subscriptions leaves only the sign-in.
+In my tenant, I had assigned the Azure roles with the permission assignment script, so it also has Azure subscription access, and its agent identity signed in to Azure Resource Manager eight times on three days (December 3, 15, and 16), while its Graph calls appear only on December 16. What it read there is not recorded anywhere I could find: nothing in `CloudAuditEvents` in 30 days and nothing in `AzureActivity` in 60 days, under its object ID or app ID. The Activity log behind both tables [doesn't typically capture read operations](https://learn.microsoft.com/azure/azure-monitor/fundamentals/activity-log). Sensitive `list*` actions are the exception: they land in `CloudAuditEvents` as `CloudAuditEventGet`, for example `listKeys` on storage, Cognitive Services, and function apps, or `listCallbackUrl` on Logic Apps. The Recon Agent had none of those on its sign-in days, so a read-only recon of subscriptions leaves only the sign-in.
 
 The Defender portal shows this banner for the agent:
 
@@ -405,7 +435,7 @@ The Defender portal shows this banner for the agent:
 
 The permissions behind it are read-only and match the job: mapping attack paths means seeing identities, roles, and how Azure resources are configured. So the portal list (below) covers Entra objects plus resource configuration such as Key Vault, App Service, SQL, and managed identities. For auditing, keep in mind that these reads don't create Activity log entries. The documented Azure roles are all reader roles without `list*` actions, so nothing is expected in `CloudAuditEvents` either. The one place a trace could appear is Log Analytics: with `Log Analytics Reader`, the agent may query workspaces, and those queries are recorded in `LAQueryLogs` only if [query auditing](https://learn.microsoft.com/azure/azure-monitor/logs/query-audit) is enabled through a diagnostic setting on the workspace.
 
-The [Recon Agent setup guide](https://learn.microsoft.com/security/agentic-security/recon-agent-setup#agent-permissions) documents the grants behind the list below, and its [permission assignment script](https://learn.microsoft.com/security/agentic-security/recon-agent-setup#permission-assignment-script) assigns exactly these: the Microsoft Graph application permissions `User.Read.All`, `Organization.Read.All`, `GroupMember.Read.All`, `Application.Read.All`, `DelegatedPermissionGrant.Read.All`, `Policy.Read.All`, `RoleManagement.Read.Directory`, and `AuditLog.Read.All`, plus the Azure roles `Reader`, `Key Vault Reader`, `Log Analytics Reader`, and `Security Reader` on each target subscription. The guide also confirms the identity split: the Recon Agent uses an agent identity, because agent user identities don't support its read-only operations. Keep that in mind when you grant or review access: the agent user is for Defender URBAC, while Graph and Azure permissions go to the agent identity.
+The [Recon Agent setup guide](https://learn.microsoft.com/security/agentic-security/recon-agent-setup#agent-permissions) documents the grants behind the list below, and its [permission assignment script](https://learn.microsoft.com/security/agentic-security/recon-agent-setup#permission-assignment-script) assigns exactly these: the Microsoft Graph application permissions `User.Read.All`, `Organization.Read.All`, `GroupMember.Read.All`, `Application.Read.All`, `DelegatedPermissionGrant.Read.All`, `Policy.Read.All`, `RoleManagement.Read.Directory`, and `AuditLog.Read.All`, plus the Azure roles `Reader`, `Key Vault Reader`, `Log Analytics Reader`, and `Security Reader` on each target subscription. The Azure roles are not part of the agent setup itself: if you don't run the script for a subscription, the Recon Agent can't see it, and the Azure half of the list below doesn't apply. The guide also confirms the identity split: the Recon Agent uses an agent identity, because agent user identities don't support its read-only operations. Keep that in mind when you grant or review access: the agent user is for Defender URBAC, while Graph and Azure permissions go to the agent identity.
 
 <details markdown="1">
 <summary>Recon Agent permissions as listed in the Defender portal (51)</summary>
@@ -469,7 +499,8 @@ The [Recon Agent setup guide](https://learn.microsoft.com/security/agentic-secur
 
 </details>
 
-Across all agents, the picture is the same: `CloudAppEvents` gives you the KQL an agent runs under its agent user, `GraphAPIAuditEvents` gives you the Graph calls under both identities, and for Azure you mostly get sign-ins.
+> Across all agents, the picture is the same: `CloudAppEvents` gives you the KQL an agent runs under its agent user, `GraphAPIAuditEvents` gives you the Graph calls under both identities, and for Azure you mostly get sign-ins.
+{: .prompt-tip}
 
 ## ⚠️ Limitations and open questions
 
@@ -478,9 +509,10 @@ Across all agents, the picture is the same: `CloudAppEvents` gives you the KQL a
 - **Table extraction is a heuristic.** It worked cleanly on the queries I collected, but unusual query layouts can still produce a column name or miss a table.
 - **Azure reads show up only as sign-ins.** Plain reads by an agent identity are not in the Activity log, so the Azure Resource Manager sign-in is all you get (see the Recon Agent above). Those sign-ins are in `EntraIdSpnSignInEvents`, with the agent identity's object ID in `ApplicationId`.
 - **Graph shows calls, not content.** `GraphAPIAuditEvents` shows which endpoints an agent called, not the query text or the data returned.
+- **Your own triage MCP use is not audited the same way.** Advanced Hunting queries you run through the Defender triage MCP appear only as `security/runHuntingQuery` in `GraphAPIAuditEvents`, without the KQL. Only the Perception agents' calls and `query_lake` runs carry the query text.
 
 ## 📝 Conclusion
 
-Perception agents are not a black box to the organization that runs them. Every hunting query they send through the Sentinel tool layer is in the unified audit log with its full KQL, and `GraphAPIAuditEvents` fills in the calls that go around it. Together, they answer what each agent queried, which tables it uses, and how it writes its queries. Search for both identities of an agent, its agent user and its agent identity, or you see only half of it. For Azure, plain reads by an agent with subscription access leave only a sign-in.
+Perception agents are not a black box to the organization that runs them, and that surprised me. I expected full KQL only from Sentinel data lake exploration, yet every Advanced Hunting query they send through the Defender triage tools is in the unified audit log with its full KQL, unlike the same tool used from your own MCP client, and `GraphAPIAuditEvents` fills in the calls that go around it. Together, they answer what each agent queried, which tables it uses, and how it writes its queries. Search for both identities of an agent, its agent user and its agent identity, or you see only half of it. For Azure, plain reads by an agent with subscription access leave only a sign-in.
 
 The part I did not expect is how much there is to learn. The Detection Authoring Agent backtests its drafts against alert volume, and the Posture Prioritization Agent shows its weights. For now, reading their queries is part of how I review what an agent concluded, and a good source of ideas for my own hunting.
