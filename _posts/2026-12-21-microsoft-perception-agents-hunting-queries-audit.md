@@ -132,6 +132,9 @@ Threat Intelligence Agent    | 5    | 5               | 3          | 14.9
 
 `DistinctQueries` close to `Runs` means an agent writes a new query almost every time rather than replaying a fixed set. The Posture Prioritization Agent repeats more of its queries (120 runs, 87 distinct), which fits the expectation that some queries come from fixed instructions. That variety is what made reading the queries worthwhile.
 
+> **Perception does not bypass the usual API limits.** Its hunting goes through the same Graph endpoint, `security/runHuntingQuery`, so the [Advanced Hunting API quotas](https://learn.microsoft.com/graph/api/resources/security-api-overview?view=graph-rest-1.0#quotas-and-resource-allocation) apply: at least 45 calls per minute per tenant, plus a CPU allocation based on tenant size. In my tenant, 104 of 761 agent runs (14%) failed with HTTP 429, 90 of them from the Attack Investigation Agent. A throttled query can leave a gap in an investigation, so check `FailureReason` before you rely on the outcome. The query for that is in the [query pack](https://github.com/pisinger/hunting/blob/main/perception-agent-hunting.md#failed-hunting-runs-by-cause).
+{: .prompt-warning}
+
 ## 🔍 Tables per agent
 
 Because the KQL is in the record, the next step is to pull out the tables. There is no parser for this in KQL, so I use a heuristic: identifiers that start a pipeline (at an unindented line start, or after `union`, `join`, `let`, or an opening parenthesis), minus names defined with `let`. My first version also matched indented lines and picked up the last column of multi-line `project` lists; after tightening it, every name it returned was a real table.
@@ -369,6 +372,41 @@ DeviceProcessEvents
 | summarize arg_max(Timestamp, ReportId, DeviceName, FileName, ProcessCommandLine, AnchorTime, Anchor) by DeviceId, WorkerId, WorkerTime
 ```
 
+### From the hunts back to the session
+
+The tool run records do not say which Perception session a query belonged to. `CloudAppEvents` has a second set of records that helps: Agent 365 logs `InvokeAgent` when an agent is called and `ExecuteToolBySDK` when it uses a tool, both with the session ID in `SessionIdentity`. The `InvokeAgent` records alone already show who started a session and which agents it called, in order of first call:
+
+```kql
+CloudAppEvents
+| where Timestamp > ago(30d)
+| where ActionType == "InvokeAgent"
+| where RawEventData has "PerceptionPlatform"
+| extend S = RawEventData
+| where tostring(S.ChannelName) == "PerceptionPlatform"
+| extend SessionId = tostring(S.SessionIdentity), User = tostring(S.UserId),
+    Target = replace_string(tostring(S.TargetAgentName), "Global.Microsoft.Defender.", "")
+// only the first call of a session names the user who started it
+| summarize FirstCall = min(Timestamp), StartedBy = take_anyif(User, User != "N/A") by SessionId, Target
+| order by SessionId asc, FirstCall asc
+| summarize SessionStart = min(FirstCall), StartedBy = max(StartedBy), AgentChain = strcat_array(make_list(Target), " > ") by SessionId
+| project SessionStart, SessionId, StartedBy, AgentChain
+| order by SessionStart asc
+```
+
+```text
+SessionStart        | SessionId   | StartedBy            | AgentChain
+--------------------|-------------|----------------------|--------------------------------------------------------------------------------------------------------
+2026-12-04 11:25:11 | <session-a> | john.doe@contoso.com | MainAgent > InvestigationAgent
+2026-12-16 12:31:52 | <session-b> | john.doe@contoso.com | MainAgent > ThreatIntelligenceAgent > ReconAgent > DetectionAuthoringAgent > PosturePrioritizationAgent
+2026-12-16 12:37:00 | <session-c> | john.doe@contoso.com | MainAgent > TriageAgent
+2026-12-17 12:43:06 | <session-d> | john.doe@contoso.com | MainAgent > WebAppRedAgent > DefenderActionAgent
+```
+
+The second row is the NemesIIS session: threat intelligence first, then recon, detection authoring, and posture. To link the hunts to it, I match each query to a hunting call by the same agent at the same time. In my tenant, 722 of 761 agent hunts matched exactly one session, including every hunt by the Detection Authoring Agent.
+
+> The [query pack](https://github.com/pisinger/hunting/blob/main/perception-agent-hunting.md#link-agent-hunts-on-a-topic-to-their-session) has the full query that links hunts to sessions, and a version of the agent chain query that adds the playbook ID and inputs for sessions started through the MCP server.
+{: .prompt-tip}
+
 ## 📡 What the agents touch beyond the hunting tool
 
 The tool run records left one question open: do they cover everything an agent reads? Matching both IDs of every agent against `GraphAPIAuditEvents`, the rest of `CloudAppEvents`, service principal sign-ins, and `CloudAuditEvents` for Azure answered it. They don't. The excerpt shows the shape of the query; the [query pack](https://github.com/pisinger/hunting/blob/main/perception-agent-hunting.md) has the full version with time windows and path normalization. It labels which of the two identities acted and skips expected noise, such as the agents' model turns (`CopilotInteraction`) and Purview search and authorization records.
@@ -516,7 +554,7 @@ The [Recon Agent setup guide](https://learn.microsoft.com/security/agentic-secur
 ## ⚠️ Limitations and open questions
 
 - **Small sample.** All counts cover the 30-day lookback of the queries, with agents active on only a few of those days. They show what the records contain, not what a production workload looks like.
-- **No incident or session ID.** Tool run records do not say which incident or Perception session a query belonged to. Linking them is a time-window or content correlation. I would like to see the session ID in these records.
+- **No incident or session ID in the tool run records.** The session can be recovered through the Agent 365 records, as shown in the NemesIIS case study, but that is a match on agent and time, not on a shared ID, and it can be ambiguous when the same agent hunts in parallel sessions. Linking a query to an incident remains a time-window or content correlation. I would like to see both IDs in these records.
 - **Table extraction is a heuristic.** It worked cleanly on the queries I collected, but unusual query layouts can still produce a column name or miss a table.
 - **Azure reads show up only as sign-ins.** Plain reads by an agent identity are not in the Activity log, so the Azure Resource Manager sign-in is all you get (see the Recon Agent above). Those sign-ins are in `EntraIdSpnSignInEvents`, with the agent identity's object ID in `ApplicationId`.
 - **Graph shows calls, not content.** `GraphAPIAuditEvents` shows which endpoints an agent called, not the query text or the data returned.
