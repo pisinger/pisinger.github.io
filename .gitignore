@@ -1,0 +1,22 @@
+# Jekyll build output and caches
+_site/
+.jekyll-cache/
+.sass-cache/
+
+# Locally installed Ruby gems and Bundler state
+vendor/bundle/
+.bundle/
+
+# Local agent configuration
+.claude/
+.agents/
+.codex/
+
+# Operating system and editor files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
